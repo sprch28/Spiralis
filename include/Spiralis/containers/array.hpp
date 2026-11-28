@@ -11,7 +11,6 @@
 #include "../core/iterator.hpp"
 
 #include <iostream>
-#include <new>
 #include <initializer_list>
 #include <cstring>
 #include <algorithm>
@@ -88,54 +87,49 @@ private:
     _SP_FUNC_NI_ SP_COLD constexpr ull grow_capacity(ull min) const{
         ull new_cap = 0;
         SP_IF_CONSTEXPR(is_new) new_cap = 8;
-        else new_cap = _capacity;// + (_capacity >> 1);
+        else new_cap = _capacity;
         SP_IF_NOT_EXPECT(new_cap<min) new_cap = min;
     #if ___SP_USING_COMPILER_GNU___ || ___SP_USING_COMPILER_CLANG___
         return 1ULL << (64 - __builtin_clzll(new_cap - 1));
     #elif ___SP_USING_COMPILER_MSVC___
         unsigned long index;
-        if(_BitScanReverse64(&index, new_cap - 1)){
-            return 1ULL << (index + 1);
-        }
+        if(_BitScanReverse64(&index, new_cap - 1)) return 1ULL << (index + 1);
         return 8;
     #else
-            ull val = new_cap - 1;
-            val |= val >> 1; val |= val >> 2; val |= val >> 4;
-            val |= val >> 8; val |= val >> 16; val |= val >> 32;
-            return val + 1;
+        ull val = new_cap - 1;
+        val |= val >> 1; val |= val >> 2; val |= val >> 4;
+        val |= val >> 8; val |= val >> 16; val |= val >> 32;
+        return val + 1;
     #endif
     }
 
     SP_NOINLINE SP_COLD constexpr void reallocate(ull new_cap){
         ull true_cap = allocator_ext<Allocator<T>>::true_capacity(new_cap);
+        
+        SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::supports_in_place_grow_v){
+            if(_data && _capacity > 0){
+                if(sp::allocator_traits<Allocator<T>>::in_place_grow(_alloc, _data, _capacity, true_cap)){
+                    _capacity = true_cap;
+                    return;
+                }
+            }
+        }
+
         T* new_block = true_cap ? sp::allocator_traits<Allocator<T>>::allocate(_alloc, true_cap) : nullptr;
         if(_size && new_block){
-            SP_IF_CONSTEXPR(_trivially_copyable){
-                memmove(new_block, _data, _size * sizeof(T));
-            }
-            #if ___SP_CPP_VER___ >=  17
-                else SP_IF_CONSTEXPR(spt::is_nothrow_move_constructible_v<T>){
-                    std::uninitialized_move(_data, _data + _size, new_block);
-                }
-            #endif
-            else{
-                std::uninitialized_copy(_data, _data + _size, new_block);
-            }
+            SP_IF_CONSTEXPR(_trivially_copyable || sp::allocator_traits<Allocator<T>>::is_bitwise_movable_v){
+                std::memmove(new_block, _data, _size * sizeof(T));
+            }else std::uninitialized_copy(_data, _data + _size, new_block);
         }
-        SP_IF_CONSTEXPR(!spt::is_trivially_destructible_v<T>){
-            destroy_elements();
-        }
+        SP_IF_CONSTEXPR(!spt::is_trivially_destructible_v<T>) destroy_elements();
         sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
         _data = new_block;
         _capacity = true_cap;
     }
 
     SP_FORCEINLINE constexpr void move_data(size_type from, size_type to){
-        SP_IF_CONSTEXPR(_trivially_copyable){
-            _data[to] = _data[from];
-        }else{
-            _data[to] = sp::move(_data[from]);
-        }
+        SP_IF_CONSTEXPR(_trivially_copyable) _data[to] = _data[from];
+        else _data[to] = sp::move(_data[from]);
     }
 
 public:
@@ -163,9 +157,12 @@ public:
     SP_CONSTEXPR20 array(ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(grow_capacity<true>(size))) {
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity); //sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try {
-            _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i); _size++);
-        } catch (...) {
+        try{
+            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+                _SP_APPLY_UNROLLED_(size, _data[i] = T(); ++_size);
+            else
+                _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i); _size++);
+        }catch(...){
             destroy_elements();
             sp::allocator_traits<Allocator<T>>::deallocate(_alloc,_data,_capacity);//sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
             _data = nullptr;
@@ -179,15 +176,16 @@ public:
      * @param count initial size of array
      * @param value default value to fill array with
      */
-    SP_CONSTEXPR20 array(ull count, type_param value)
-        : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity((ull)(count + (count >> 1))))
-    {
+    SP_CONSTEXPR20 array(ull count, type_param value) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity((ull)(count + (count >> 1)))){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
 
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try {
-            _SP_APPLY_UNROLLED_(count, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,value); _size++);
-        } catch (...) {
+        try{
+            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+                _SP_APPLY_UNROLLED_(count, _data[i] = value; ++_size;);
+            else
+                _SP_APPLY_UNROLLED_(count, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,value); ++_size);
+        }catch(...){
             destroy_elements();
             sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
             _data = nullptr;
@@ -203,12 +201,18 @@ public:
     SP_CONSTEXPR20 array(const T* data, ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(size)){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        SP_IF_CONSTEXPR (spt::is_nothrow_copy_constructible<T>::value) {
-            _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); _size++);
-        } else {
-            try {
-                _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); _size++);
-            } catch (...) {
+        SP_IF_CONSTEXPR (spt::is_nothrow_copy_constructible<T>::value){
+            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+                _SP_APPLY_UNROLLED_(size, _data[i] = data[i]; ++_size;);
+            else
+                _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); ++_size);
+        }else{
+            try{
+                SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+                    _SP_APPLY_UNROLLED_(size, _data[i] = data[i]; ++_size);
+                else
+                    _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); ++_size);
+            }catch(...){
                 destroy_elements();
                 sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
                 _data = nullptr;
@@ -224,12 +228,12 @@ public:
     SP_CONSTEXPR20 array(const array& other) : _alloc(other._alloc), _data(nullptr), _size(other._size), _capacity(other._capacity){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        SP_IF_CONSTEXPR (_trivially_copyable) {
+        SP_IF_CONSTEXPR(_trivially_copyable&&sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v){
             std::memcpy(_data, other._data, _size * sizeof(T));
-        } else {
-            try {
+        }else{
+            try{
                 _SP_APPLY_UNROLLED_(_size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,other._data[i]));
-            } catch (...) {
+            }catch(...){
                 destroy_elements();
                 sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
                 throw;
@@ -241,11 +245,10 @@ public:
      * @brief move constructor
      * @param other array to move from
      */
-    constexpr array(array&& other) noexcept
+    constexpr array(array&& other) noexcept 
         : _data(other._data),
-          _size(other._size),
-          _capacity(other._capacity)
-    {
+        _size(other._size),
+        _capacity(other._capacity){
         other._data = nullptr;
         other._size = 0;
         other._capacity = 0;
@@ -255,18 +258,16 @@ public:
      * @brief initializer list constructor
      * @param list initializer list to copy from
      */
-    SP_CONSTEXPR20 array(std::initializer_list<T> list)
-        : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size()))
-    {
+    SP_CONSTEXPR20 array(std::initializer_list<T> list): _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size())){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try {
+        try{
             ull index = 0;
-            for (type_param item : list) {
+            for(type_param item : list){
                 sp::allocator_traits<Allocator<T>>::construct(_alloc,_data + (index++),item);
-                _size++;
+                ++_size;
             }
-        } catch (...) {
+        }catch (...){
             destroy_elements();
             sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
             _data = nullptr;
@@ -279,60 +280,29 @@ public:
      * @param list initializer list to copy from
      * @param extra_capacity additional capacity to allocate
      */
-    SP_CONSTEXPR20 array(std::initializer_list<T> list, ull extra_capacity)
-        : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size()+extra_capacity))
-    {
+    SP_CONSTEXPR20 array(std::initializer_list<T> list, ull extra_capacity) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size()+extra_capacity)){
         _SP_CHECK_SAFETY_LEVEL_(1) if (_capacity == 0)_SP_UNLIKELY_ return;
         _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try {
+        try{
             ull index = 0;
-            for (type_param item : list) {
-                sp::allocator_traits<Allocator<T>>::construct(_alloc,_data + (index++),item); _size++;
+            for(type_param item : list){
+                sp::allocator_traits<Allocator<T>>::construct(_alloc,_data + (index++),item); ++_size;
             }
-        } catch (...) {
+        }catch (...){
             destroy_elements();
             sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
             _data = nullptr;
             throw;
         }
     }
-
-    /** 
-     * @brief constructor with iterators
-     * @param first iterator to the first element
-     * @param last iterator to the last element
-     */
-    /*template<typename InputIt>
-    array(InputIt first, InputIt last) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(std::distance(first, last))){
-        _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try {
-            for (InputIt it = first; it != last; ++it) {
-                sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+_size,*it); _size++;
-            }
-        } catch (...) {
-            destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            _data = nullptr;
-            throw;
-        }
-    }*/
-
 
     /**
      * @brief destructor
      */
-    SP_CONSTEXPR20 ~array() noexcept {
+    SP_CONSTEXPR20 ~array() noexcept{
         destroy_elements();
         if(_data) sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
     }
-
-
-
-
-
-
-
 
 
 //==========================================================================================================================================
@@ -713,13 +683,13 @@ public:
      * @param args arguments to forward to the element constructor
      */
     template <short safety = _safety_level, typename... Args>
-    SP_HOT constexpr void emplace(ull index, Args&&... args) {
+    SP_HOT constexpr void emplace(ull index, Args&&... args){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index > _size) throw exceptions::ArrayException("Index out of range.");
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size >= _capacity) reallocate(grow_capacity(_size + 1));
         T* pos = _data + index;
         if(index == _size) sp::allocator_traits<Allocator<T>>::construct(_alloc, pos, sp::forward<Args>(args)...);
-        else SP_IF_CONSTEXPR (_trivially_copyable) {
-            memmove(pos + 1, pos, (_size - index) * sizeof(T));
+        else SP_IF_CONSTEXPR(_trivially_copyable || sp::allocator_traits<Allocator<T>>::is_bitwise_movable_v){
+            std::memmove(pos + 1, pos, (_size - index) * sizeof(T));
             sp::allocator_traits<Allocator<T>>::construct(_alloc, pos, sp::forward<Args>(args)...);
         }else{
             sp::allocator_traits<Allocator<T>>::construct(_alloc, _data + _size, sp::move(_data[_size - 1]));
