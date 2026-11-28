@@ -13,6 +13,7 @@
 #include "../containers/array.hpp" // uses backend of my array class in "unsafe mode": 5x faster than clang/LLVM vector class
 #include "../math/hashes.hpp" // the class with default hash function
 #include "../math/bit_manip.hpp" // includes useful functions such as wrappers for __builtin_ctzll (count trailing zeros on a long long)
+#include "../core/iterator.hpp"
 
 #ifndef _SP_CHECK_SAFETY_
     #define _SP_CHECK_SAFETY_(level) SP_IF_CONSTEXPR(safety>=level)
@@ -63,7 +64,7 @@ namespace sp {
 /// @tparam Hash          Hash functor; may expose `operator()(key, cap)` for capacity-aware hashing.
 /// @tparam Allocator     Allocator template; user writes `sp::allocator`, not `sp::allocator<int>`.
 template <typename Key, typename Value, short _safety_level=1, int _threshold = 70, typename Hash = sp::basic_hash, template <typename> class Allocator = sp::allocator>
-class alignas(sp_cache_line_size) hash_map {
+class alignas(sp_cache_line_size) hash_map{
 private:
 struct Entry {
     Key first;   ///< Lookup key; duplicates are not allowed.
@@ -105,136 +106,8 @@ public:
 // ====================================================================================================================================
 // ====================================================================================================================================
 
-/// Bidirectional iterator that skips empty buckets.
-/// When the load factor is below 30 % it "teleports" by scanning the 64-bit
-/// state chunks instead of checking every slot individually.
-/// @tparam IsConst `true` for `const_iterator`, `false` for mutable `iterator`.
-template <bool IsConst>
-class iterator_impl {
-    friend class hash_map;
-private:
-    using bucket_ptr = spt::conditional_t<IsConst, const Entry*, Entry*>;
-    using state_ptr  = const ull*;
-
-    bucket_ptr _ptr_buckets;
-    state_ptr  _ptr_states;
-    size_type  _index;
-    size_type  _capacity;
-    bool _teleport;
-
-    // Private constructor for hash_map::begin() and end()
-    constexpr iterator_impl(bucket_ptr b, state_ptr s, size_type idx, size_type cap, bool teleport = false) : _ptr_buckets(b), _ptr_states(s), _index(idx), _capacity(cap), _teleport(teleport) {}
-
-public:
-    //using iterator_category = sp::forward_iterator_tag;
-    using Val = spt::conditional_t<IsConst, const Entry, Entry>;
-    using difference_type = std::ptrdiff_t;
-    using pointer = Val*;
-    using reference = Val&;
-
-    constexpr iterator_impl() : _ptr_buckets(nullptr), _ptr_states(nullptr), _index(0), _capacity(0), _teleport(false) {}
-
-    // Allow conversion from iterator to const_iterator
-    template <bool OtherIsConst>
-    constexpr iterator_impl(const iterator_impl<OtherIsConst>& other) 
-        : _ptr_buckets(other._ptr_buckets), _ptr_states(other._ptr_states), 
-          _index(other._index), _capacity(other._capacity), _teleport(other._teleport) {}
-
-    constexpr reference operator*() const { return _ptr_buckets[_index]; }
-    constexpr pointer operator->() const { return _ptr_buckets+_index; }
-
-    SP_HOT constexpr iterator_impl& operator++(){ // teleports between occupied buckets instead of checking each one's occupation status
-        if(_teleport){
-            _index++;
-            SP_IF_NOT_EXPECT(_index>=_capacity){ // return if at end
-                _index = _capacity; // safe guard
-                return *this; 
-            }
-            size_type chunk_idx = _index >> 6;
-            size_type mask = (~0ULL << (_index & 63)); // filter to unviewed bits (all bits to the LEFT of target index)
-            size_type current_chunk = _ptr_states[chunk_idx] & mask; // apply the mask to the 64 "loaded" states: only display "new" ones
-            size_type max_state_len = _capacity >> 6; // ensure we don't pass this
-            if(!current_chunk){ // if empty, jump to next 64-bit chunk
-                size_type max_state_len = _capacity >> 6;
-                size_type p_idx = (chunk_idx + 16) & (max_state_len - 1); // pointer mask
-                _SP_PREFETCH_(&_ptr_states[p_idx], 0, 3); // prefetch ahead to reduce CPU stall time
-                do {
-                    chunk_idx++;
-                    SP_IF_NOT_EXPECT(chunk_idx >= max_state_len) { // passed the end chunk
-                        _index = _capacity;
-                        return *this;
-                    }
-                    current_chunk = _ptr_states[chunk_idx];
-                } while(!current_chunk);
-            }
-            // loop ensures a set bit exists; no need for ffsll, can use ctzll
-            _index = (chunk_idx << 6) + trailing_zeros(current_chunk);
-            return *this;
-        }else{
-            do{
-                SP_IF_CONSTEXPR(sizeof(Entry)>=16){
-                    size_type lookahead = (_index + lookahead_len()) & (_capacity-1);
-                    _SP_PREFETCH_(&_ptr_buckets[lookahead], 0, 1);
-                    _SP_PREFETCH_(&_ptr_states[lookahead >> 6], 0, 1);
-                }
-                _index++;
-                SP_IF_NOT_EXPECT(_index>=_capacity){
-                    _index = _capacity;
-                    return *this;
-                }
-            }while(!(_ptr_states[_index >> 6] & (1ULL << (_index & 63))));
-            return *this;
-        }
-    }
-    SP_HOT SP_FLATTEN constexpr iterator_impl operator++(int){
-        iterator_impl temp(*this);
-        ++(*this);
-        return temp;
-    }
-
-    SP_HOT constexpr iterator_impl& operator--(){
-        if(_teleport){
-            _index--;
-            SP_IF_NOT_EXPECT(_index==0){
-                return *this;
-            }
-            size_type chunk_idx = _index >> 6;
-            size_type mask = (~0ULL >> (63-(_index&63)));
-            size_type current_chunk = _ptr_states[chunk_idx] & mask;
-            if(!current_chunk){
-                do{
-                    chunk_idx--;
-                    current_chunk = _ptr_states[chunk_idx];
-                    SP_IF_NOT_EXPECT(chunk_idx==0&&!current_chunk){
-                        _index = 0;
-                        return *this;
-                    }
-                }while(!current_chunk);
-            }
-            _index = (chunk_idx << 6) + (63-leading_zeros(current_chunk));
-            return *this;
-        }else{
-            do{
-                _index--;
-                SP_IF_NOT_EXPECT(_index==0){
-                    return *this;
-                }
-            }while(!(_ptr_states[_index >> 6] & (1ULL << (_index & 63))));
-            return *this;
-        }
-    }
-    SP_HOT SP_FLATTEN constexpr iterator_impl operator--(int){
-        iterator_impl temp = *this;
-        --(*this);
-        return temp;
-    }
-
-    constexpr bool operator==(const iterator_impl& other) const { return _index == other._index; }
-    constexpr bool operator!=(const iterator_impl& other) const { return _index != other._index; }
-};
-
-    using iterator               = iterator_impl<false>;
-    using const_iterator         = iterator_impl<true>;
+    using iterator               = hash_map_iterator<false, Key, Value, Entry>;
+    using const_iterator         = hash_map_iterator<true, Key, Value, Entry>;
     using reverse_iterator       = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
