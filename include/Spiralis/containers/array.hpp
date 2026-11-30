@@ -10,13 +10,6 @@
 #include "../math/math.hpp"
 #include "../core/iterator.hpp"
 
-#include <iostream>
-#include <initializer_list>
-#include <cstring>
-#include <algorithm>
-#include <memory>
-#include <limits>
-
 #if ___SP_USING_PLATFORM_APPLE___
     #include <mach/vm_statistics.h>
     #include <mach/mach_init.h>
@@ -30,14 +23,19 @@
     #include <malloc.h>
 #endif
 
+#include <iostream>
+#include <initializer_list>
+#include <cstring>
+#include <algorithm>
+#include <memory>
+#include <limits>
 
 // SAFETY LEVELS:
-
 // 0: No safety checks, requires valid params and sufficient capacity when altering size
 // 1: Bounds checking on functions, reallocation checks
+// People using safety level 0 can encounter UB. This is intended. You must only use level 0 if you know what you're doing.
 
-// Temporary Macros
-
+// Temporary Macros (definitions removed at end of file)
 #ifndef _SP_CHECK_SAFETY_
     #define _SP_CHECK_SAFETY_(level) SP_IF_CONSTEXPR(safety>=level)
 #endif
@@ -51,24 +49,30 @@
 #endif
 
 namespace sp{
-template <typename T, short _safety_level = __SP_DEFAULT_SAFETY_LEVEL__, template <typename> class Allocator = sp::allocator>
-class alignas(spt::get_allocator_alignment<Allocator<T>>()
-? spt::get_allocator_alignment<Allocator<T>>()
-: sp::max(alignof(Allocator<T>),sp::max(alignof(T*),alignof(ull)))) array{
+template <typename T, short _safety_level = __SP_DEFAULT_SAFETY_LEVEL__, template <typename> class Alloc = sp::allocator>
+class alignas(spt::get_allocator_alignment<Alloc<T>>()
+? spt::get_allocator_alignment<Alloc<T>>()
+: sp::max(alignof(Alloc<T>),sp::max(alignof(T*),alignof(ull)))) array{
 private:
     _SP_GRANT_IO_ACCESS_
+    template <typename, short, template <typename> class>
+    friend class array;
 
     using is_always_equal = spt::true_type;
     using type_param = spt::conditional_t<spt::is_trivially_copyable_v<T> || sizeof(T) <= 8, T, const T&>;
 
     static constexpr bool _trivially_copyable = spt::is_trivially_copyable_v<T>;
-    static constexpr bool _is_aligned = (spt::get_allocator_alignment<Allocator<T>>() ? 1 : 0);
+    static constexpr bool _trivially_destructible = spt::is_trivially_destructible_v<T>;
+    static constexpr bool _nothrow_constructible = spt::is_nothrow_constructible_v<T>;
+    static constexpr bool _is_aligned = (spt::get_allocator_alignment<Alloc<T>>() ? 1 : 0);
+    static constexpr bool _qualifies_avoid_construct = sp::allocator_traits<Alloc<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable;
+    static constexpr bool _qualifies_memmove = sp::allocator_traits<Alloc<T>>::is_bitwise_movable_v || _trivially_copyable;
     
-    alignas((_is_aligned) ? spt::get_allocator_alignment<Allocator<T>>() : sp::max(alignof(Allocator<T>),sp::max(alignof(T*),alignof(ull)))) 
+    alignas((_is_aligned) ? spt::get_allocator_alignment<Alloc<T>>() : sp::max(alignof(Alloc<T>),sp::max(alignof(T*),alignof(ull)))) 
     T* _data;
     ull _size;
     ull _capacity;
-    SP_NO_UNIQUE_ADDRESS Allocator<T> _alloc;
+    SP_NO_UNIQUE_ADDRESS Alloc<T> _alloc;
 
     SP_FORCEINLINE sp::pair<T*, size_type> __getSpiralBinary() const{
         return {_data, _size*sizeof(T)};
@@ -76,9 +80,9 @@ private:
     SP_FORCEINLINE const char* __getSpiralMessage() const;
 
     SP_FORCEINLINE void destroy_elements() { 
-        SP_IF_CONSTEXPR(!spt::is_trivially_destructible_v<T>){
+        SP_IF_CONSTEXPR(!_trivially_destructible){
             for(size_type i = 0; i < _size; ++i){
-                sp::allocator_traits<Allocator<T>>::destroy(_alloc, _data + i);
+                _destroy(i);
             }
         }
     }
@@ -104,25 +108,25 @@ private:
     }
 
     SP_NOINLINE SP_COLD constexpr void reallocate(ull new_cap){
-        ull true_cap = allocator_ext<Allocator<T>>::true_capacity(new_cap);
+        ull true_cap = allocator_ext<Alloc<T>>::true_capacity(new_cap);
         
-        SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::supports_in_place_grow_v){
-            if(_data && _capacity > 0){
-                if(sp::allocator_traits<Allocator<T>>::in_place_grow(_alloc, _data, _capacity, true_cap)){
+        SP_IF_CONSTEXPR(sp::allocator_traits<Alloc<T>>::supports_in_place_grow_v){
+            SP_IF_EXPECT(_data && _capacity > 0){
+                if(sp::allocator_traits<Alloc<T>>::in_place_grow(_alloc, _data, _capacity, true_cap)){
                     _capacity = true_cap;
                     return;
                 }
             }
         }
 
-        T* new_block = true_cap ? sp::allocator_traits<Allocator<T>>::allocate(_alloc, true_cap) : nullptr;
+        T* new_block = true_cap ? _allocate(true_cap) : nullptr;
         if(_size && new_block){
-            SP_IF_CONSTEXPR(_trivially_copyable || sp::allocator_traits<Allocator<T>>::is_bitwise_movable_v){
+            SP_IF_CONSTEXPR(_qualifies_memmove){
                 std::memmove(new_block, _data, _size * sizeof(T));
             }else std::uninitialized_copy(_data, _data + _size, new_block);
         }
-        SP_IF_CONSTEXPR(!spt::is_trivially_destructible_v<T>) destroy_elements();
-        sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+        SP_IF_CONSTEXPR(!_trivially_destructible) destroy_elements();
+        _deallocate();
         _data = new_block;
         _capacity = true_cap;
     }
@@ -132,18 +136,28 @@ private:
         else _data[to] = sp::move(_data[from]);
     }
 
+    template <typename... Args>
+    SP_FORCEINLINE constexpr void _construct(size_type offset, Args&&... args){
+        sp::allocator_traits<Alloc<T>>::construct(_alloc, _data+offset, sp::forward<Args>(args)...);
+    }
+
+    SP_FORCEINLINE constexpr void _deallocate(){
+        sp::allocator_traits<Alloc<T>>::deallocate(_alloc, _data, _capacity);
+    }
+
+    SP_FORCEINLINE constexpr T* _allocate(size_type size){
+        return sp::allocator_traits<Alloc<T>>::allocate(_alloc, size);
+    }
+
+    SP_FORCEINLINE constexpr void _destroy(size_type offset){
+        sp::allocator_traits<Alloc<T>>::destroy(_alloc, _data+offset);
+    }
+
 public:
     using iterator = array_iterator<T>;
-    using const_iterator = const array_iterator<T>;
-    template<typename>
-    struct is_array_specialization : spt::false_type {};
-
-    template<typename U>
-    struct is_array_specialization<sp::array<U>> : spt::true_type {};
-
-    template<typename U>
-    SP_INLINE17 static constexpr bool is_array_specialization_s = is_array_specialization<U>::value;
-
+    using const_iterator = array_iterator<const T>;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     /**
      * @brief default constructor
@@ -154,19 +168,26 @@ public:
      * @brief constructor with size
      * @param size initial size of array
      */
-    SP_CONSTEXPR20 array(ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(grow_capacity<true>(size))) {
+    SP_CONSTEXPR20 array(ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Alloc<T>>::true_capacity(grow_capacity<true>(size))) {
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity); //sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try{
-            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+        _data = _allocate(_capacity);
+        SP_IF_CONSTEXPR(_nothrow_constructible){
+            SP_IF_CONSTEXPR(_qualifies_avoid_construct)
                 _SP_APPLY_UNROLLED_(size, _data[i] = T(); ++_size);
             else
-                _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i); _size++);
-        }catch(...){
-            destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc,_data,_capacity);//sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            _data = nullptr;
-            throw;
+                _SP_APPLY_UNROLLED_(size, _construct(i); ++_size);
+        }else{
+            try{
+                SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                    _SP_APPLY_UNROLLED_(size, _data[i] = T(); ++_size);
+                else
+                    _SP_APPLY_UNROLLED_(size, _construct(i); ++_size);
+            }catch(...){
+                destroy_elements();
+                _deallocate();
+                _data = nullptr;
+                throw;
+            }
         }
     }
 
@@ -176,20 +197,26 @@ public:
      * @param count initial size of array
      * @param value default value to fill array with
      */
-    SP_CONSTEXPR20 array(ull count, type_param value) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity((ull)(count + (count >> 1)))){
+    SP_CONSTEXPR20 array(ull count, type_param value) : _data(nullptr), _size(0), _capacity(allocator_ext<Alloc<T>>::true_capacity((ull)(count + (count >> 1)))){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try{
-            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
-                _SP_APPLY_UNROLLED_(count, _data[i] = value; ++_size;);
+        _data = _allocate(_capacity);
+        SP_IF_CONSTEXPR(_nothrow_constructible){
+            SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                _SP_APPLY_UNROLLED_(count, _data[i] = value; ++_size);
             else
-                _SP_APPLY_UNROLLED_(count, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,value); ++_size);
-        }catch(...){
-            destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            _data = nullptr;
-            throw;
+                _SP_APPLY_UNROLLED_(count, _construct(i, value); ++_size);
+        }else{
+            try{
+                SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                    _SP_APPLY_UNROLLED_(count, _data[i] = value; ++_size);
+                else
+                    _SP_APPLY_UNROLLED_(count, _construct(i,value); ++_size);
+            }catch(...){
+                destroy_elements();
+                _deallocate();
+                _data = nullptr;
+                throw;
+            }
         }
     }
 
@@ -198,23 +225,23 @@ public:
      * @param data pointer to the raw data
      * @param size size of the array
      */
-    SP_CONSTEXPR20 array(const T* data, ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(size)){
+    SP_CONSTEXPR20 array(const T* data, ull size) : _data(nullptr), _size(0), _capacity(allocator_ext<Alloc<T>>::true_capacity(size)){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        SP_IF_CONSTEXPR (spt::is_nothrow_copy_constructible<T>::value){
-            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+        _data = _allocate(_capacity);
+        SP_IF_CONSTEXPR(_nothrow_constructible){
+            SP_IF_CONSTEXPR(_qualifies_avoid_construct)
                 _SP_APPLY_UNROLLED_(size, _data[i] = data[i]; ++_size;);
             else
-                _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); ++_size);
+                _SP_APPLY_UNROLLED_(size, _construct(i,data[i]); ++_size);
         }else{
             try{
-                SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable)
+                SP_IF_CONSTEXPR(_qualifies_avoid_construct)
                     _SP_APPLY_UNROLLED_(size, _data[i] = data[i]; ++_size);
                 else
-                    _SP_APPLY_UNROLLED_(size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,data[i]); ++_size);
+                    _SP_APPLY_UNROLLED_(size, _construct(i,data[i]); ++_size);
             }catch(...){
                 destroy_elements();
-                sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+                _deallocate();
                 _data = nullptr;
                 throw;
             }
@@ -227,15 +254,17 @@ public:
      */
     SP_CONSTEXPR20 array(const array& other) : _alloc(other._alloc), _data(nullptr), _size(other._size), _capacity(other._capacity){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        SP_IF_CONSTEXPR(_trivially_copyable&&sp::allocator_traits<Allocator<T>>::can_avoid_construct_on_trivially_copyable_v){
+        _data = _allocate(_capacity);
+        SP_IF_CONSTEXPR(_qualifies_avoid_construct){
             std::memcpy(_data, other._data, _size * sizeof(T));
+        }else SP_IF_CONSTEXPR(_nothrow_constructible){
+            _SP_APPLY_UNROLLED_(_size, _construct(i, other._data[i]));
         }else{
             try{
-                _SP_APPLY_UNROLLED_(_size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,other._data[i]));
+                _SP_APPLY_UNROLLED_(_size, _construct(i,other._data[i]));
             }catch(...){
                 destroy_elements();
-                sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+                _deallocate();
                 throw;
             }
         }
@@ -248,7 +277,8 @@ public:
     constexpr array(array&& other) noexcept 
         : _data(other._data),
         _size(other._size),
-        _capacity(other._capacity){
+        _capacity(other._capacity),
+        _alloc(sp::move(other._alloc)){
         other._data = nullptr;
         other._size = 0;
         other._capacity = 0;
@@ -258,20 +288,33 @@ public:
      * @brief initializer list constructor
      * @param list initializer list to copy from
      */
-    SP_CONSTEXPR20 array(std::initializer_list<T> list): _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size())){
+    SP_CONSTEXPR20 array(std::initializer_list<T> list): _data(nullptr), _size(0), _capacity(allocator_ext<Alloc<T>>::true_capacity(list.size())){
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try{
-            ull index = 0;
+        _data = _allocate(_capacity);
+        ull index = 0;
+        SP_IF_CONSTEXPR(_nothrow_constructible){
             for(type_param item : list){
-                sp::allocator_traits<Allocator<T>>::construct(_alloc,_data + (index++),item);
+                SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                    _data[(index++)] = item;
+                else
+                    _construct((index++),item);
                 ++_size;
             }
-        }catch (...){
-            destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            _data = nullptr;
-            throw;
+        }else{
+            try{
+                for(type_param item : list){
+                    SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                        _data[(index++)] = item;
+                    else
+                        _construct((index++),item);
+                    ++_size;
+                }
+            }catch(...){
+                destroy_elements();
+                _deallocate();
+                _data = nullptr;
+                throw;
+            }
         }
     }
 
@@ -280,19 +323,33 @@ public:
      * @param list initializer list to copy from
      * @param extra_capacity additional capacity to allocate
      */
-    SP_CONSTEXPR20 array(std::initializer_list<T> list, ull extra_capacity) : _data(nullptr), _size(0), _capacity(allocator_ext<Allocator<T>>::true_capacity(list.size()+extra_capacity)){
-        _SP_CHECK_SAFETY_LEVEL_(1) if (_capacity == 0)_SP_UNLIKELY_ return;
-        _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, _capacity);
-        try{
-            ull index = 0;
+    SP_CONSTEXPR20 array(std::initializer_list<T> list, ull extra_capacity) : _data(nullptr), _size(0), _capacity(allocator_ext<Alloc<T>>::true_capacity(list.size()+extra_capacity)){
+        _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_capacity == 0) return;
+        _data = _allocate(_capacity);
+        ull index = 0;
+        SP_IF_CONSTEXPR(_nothrow_constructible){
             for(type_param item : list){
-                sp::allocator_traits<Allocator<T>>::construct(_alloc,_data + (index++),item); ++_size;
+                SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                    _data[(index++)] = item;
+                else
+                    _construct((index++),item);
+                ++_size;
             }
-        }catch (...){
-            destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            _data = nullptr;
-            throw;
+        }else{
+            try{
+                for(type_param item : list){
+                    SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+                        _data[(index++)] = item;
+                    else
+                        _construct((index++),item);
+                    ++_size;
+                }
+            }catch(...){
+                destroy_elements();
+                _deallocate();
+                _data = nullptr;
+                throw;
+            }
         }
     }
 
@@ -301,7 +358,7 @@ public:
      */
     SP_CONSTEXPR20 ~array() noexcept{
         destroy_elements();
-        if(_data) sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+        if(_data) _deallocate();
     }
 
 
@@ -338,7 +395,7 @@ public:
     _SP_SAFETY_TEMPLATE_
     SP_COLD SP_FORCEINLINE constexpr void reserve_exact(ull capacity){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(capacity < _size) throw exceptions::ArrayException("Cannot reserve less than current size.");
-        SP_IF_NOT_EXPECT(capacity != _capacity) reallocate(capacity);
+        SP_IF_EXPECT(capacity != _capacity) reallocate(capacity);
     }
 
     /**
@@ -500,20 +557,7 @@ public:
     _SP_FUNC_NIP_ constexpr const T& back() const { return _data[_size - 1]; }
 
 
-    /**
-     * @brief Check if the array is element-wise equal to another array.
-     * @param other array to compare against
-     * @return true if both arrays have the same size and all elements compare equal, false otherwise
-     * @note uses memcmp for trivially-copyable types where sizeof(T) == sizeof(int)
-     */
-    SP_NODISCARD constexpr bool equals(const array<T, _safety_level>& other) const {
-        SP_IF_NOT_EXPECT(_size != other._size) return false;
-        SP_IF_CONSTEXPR (_trivially_copyable && sizeof(T) == sizeof(int)){
-            return std::memcmp(_data, other._data, _size * sizeof(T)) == 0;
-        }
-    _SP_APPLY_UNROLLED_(_size, SP_IF_NOT_EXPECT(!(_data[i]==other._data[i])) return false);
-        return true;
-    }
+    
 
 
     SP_FLATTEN constexpr friend bool operator==(const array& a, const array& b) noexcept { return a.equals(b); }
@@ -539,7 +583,7 @@ public:
      * @brief Shorthand alias for data() (const version).
      * @return const pointer to the underlying data buffer
      */
-    _SP_FUNC_NIFP_ constexpr T* D() const noexcept { return data(); }
+    _SP_FUNC_NIFP_ constexpr const T* D() const noexcept { return data(); }
 
     /**
      * @brief Get an iterator to the beginning of the array.
@@ -573,9 +617,6 @@ public:
      * @return const iterator to the end
      */
     _SP_FUNC_NI_ constexpr const_iterator cend() const noexcept { return const_iterator(_data + _size); }
-
-    using reverse_iterator = std::reverse_iterator<iterator>;
-    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     /**
      * @brief Get a reverse iterator to the beginning of the array.
@@ -623,11 +664,12 @@ public:
     constexpr array& operator=(array&& other) noexcept {
         SP_IF_EXPECT(this != &other){
             destroy_elements();
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+            _deallocate();
 
             _data = other._data;
             _size = other._size;
             _capacity = other._capacity;
+            _alloc = sp::move(other._alloc);
 
             other._data = nullptr;
             other._size = 0;
@@ -681,23 +723,30 @@ public:
      * @brief Emplace a new element at the specified index.
      * @param index index to emplace at
      * @param args arguments to forward to the element constructor
+     * @note Strong exception safety gurantee: construction takes place before modifying size or mutating other elements.
      */
     template <short safety = _safety_level, typename... Args>
     SP_HOT constexpr void emplace(ull index, Args&&... args){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index > _size) throw exceptions::ArrayException("Index out of range.");
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size >= _capacity) reallocate(grow_capacity(_size + 1));
         T* pos = _data + index;
-        if(index == _size) sp::allocator_traits<Allocator<T>>::construct(_alloc, pos, sp::forward<Args>(args)...);
-        else SP_IF_CONSTEXPR(_trivially_copyable || sp::allocator_traits<Allocator<T>>::is_bitwise_movable_v){
-            std::memmove(pos + 1, pos, (_size - index) * sizeof(T));
-            sp::allocator_traits<Allocator<T>>::construct(_alloc, pos, sp::forward<Args>(args)...);
-        }else{
-            sp::allocator_traits<Allocator<T>>::construct(_alloc, _data + _size, sp::move(_data[_size - 1]));
-            for (ull i = _size - 1; i > index; --i) _data[i] = sp::move(_data[i - 1]);
-            sp::allocator_traits<Allocator<T>>::destroy(_alloc, pos);
-            sp::allocator_traits<Allocator<T>>::construct(_alloc, pos, sp::forward<Args>(args)...);
+        SP_IF_NOT_EXPECT(index == _size){ // Using emplace_back is preferred if index == size, so this path is unlikely.
+            _construct(_size, sp::forward<Args>(args)...);
+            ++_size;
+            return;
         }
-        ++_size;
+        SP_IF_CONSTEXPR(_qualifies_memmove){ // This path can be hard to understand so I'll provide comments.
+            alignas(T) char temp[sizeof(T)]{}; // We need to allocate enough room for a T object (aligned properly too) on the stack.
+            T* temp_ptr = reinterpret_cast<T*>(temp); // We then need to reinterpret our 'temp' buffer as T.
+            sp::allocator_traits<Alloc<T>>::construct(alloc_, temp_ptr, sp::forward<Args>(args)...); // From there, we can construct into the buffer without UB.
+            std::memmove(pos + 1, pos, (_size - index) * sizeof(T)); // We shift the data over to make room
+            std::memcpy(pos, temp_ptr, sizeof(T)); // From there, we can memcpy the 'temp' buffer into this slot to prevent an unnecessary move-construct and call to _destroy() (_qualifies_memmove ensure we're allowed to do this).
+            ++_size; // Increment our size
+        }else{
+            _construct(_size, sp::move(_data[_size - 1]));
+            ++_size;
+            for (ull i = _size - 1; i > index; --i) sp::swap(_data[i], _data[i-1]);
+        }
     }
 
     /**
@@ -723,12 +772,12 @@ public:
      * @param args arguments to forward to the element constructor
      */
     template <short safety = _safety_level, typename... Args>
-    SP_FORCEINLINE SP_HOT constexpr void emplace_back(Args&&... args) {
+    SP_FORCEINLINE SP_HOT constexpr void emplace_back(Args&&... args){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size >= _capacity) reallocate(grow_capacity(_size + 1));
-        SP_IF_CONSTEXPR (sizeof(T) >= 32) { 
+        SP_IF_CONSTEXPR(sizeof(T) >= 32){ 
             _SP_PREFETCH_(&_data[_size + 1], 1, 3);
         }
-        sp::allocator_traits<Allocator<T>>::construct(_alloc, _data + _size, sp::forward<Args>(args)...);
+        _construct(_size, sp::forward<Args>(args)...);
         ++_size;
     }
 
@@ -740,23 +789,42 @@ public:
     SP_FORCEINLINE SP_HOT SP_FLATTEN constexpr void push_back(type_param item) { emplace_back<safety>(item); }
 
     /**
-     * @brief Destroy all existing elements, then default-construct new_size elements.
+     * @brief Destroy all existing elements, then default-construct new_size elements (if can't avoid construct).
      * @param new_size number of elements to construct after clearing
-     * @note if new_size exceeds current capacity, the buffer is reallocated to next_pow2(new_size)
+     * @note if new_size exceeds current capacity, the buffer is reallocated to next pow2 of new_size
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr void clear_and_resize(ull new_size) {
+    constexpr void clear_and_resize(ull new_size){
         destroy_elements();
-        ull final_size = new_size>0 ? next_pow2(new_size) : new_size;
-        if(new_size > _capacity){
-            sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
-            SP_IF_EXPECT(new_size>0) _data = sp::allocator_traits<Allocator<T>>::allocate(_alloc, final_size);
-            else _data = nullptr;
-            _capacity = new_size;
-        }
-        ull tsz = _size;
         _size = 0;
-        _SP_EXPLICIT_UNROLLED_(i, tsz, final_size, sp::allocator_traits<Allocator<T>>::construct(_alloc, _data+i); _size++);
+
+        if(new_size > _capacity){
+            ull final_cap = new_size > 0 ? grow_capacity(new_size) : 0;
+            _deallocate();
+            _data = final_cap ? _allocate(final_cap) : nullptr;
+            _capacity = final_cap;
+        }
+
+        SP_IF_NOT_EXPECT(new_size==0) return;
+
+        SP_IF_CONSTEXPR(_qualifies_avoid_construct){
+            _size = new_size;
+        }else{
+            SP_IF_CONSTEXPR(_nothrow_constructible){
+                _SP_APPLY_UNROLLED_(new_size, _construct(i); ++_size);
+            }else{
+            #if ___SP_CPP_VER___ >= 20
+                    try{
+            #endif
+                    _SP_APPLY_UNROLLED_(new_size, _construct(i); ++_size);
+            #if ___SP_CPP_VER___ >= 20
+                }catch(...){
+                    destroy_elements();
+                    throw;
+                }
+            #endif
+            }
+        }
     }
 
     /**
@@ -769,7 +837,7 @@ public:
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index >= _size) throw exceptions::ArrayException("Index out of range.");
         T removed_element = sp::move(_data[index]);
         if(index < _size - 1) _SP_EXPLICIT_UNROLLED_(i, index, _size - 1, _data[i] = sp::move(_data[i + 1]));
-        sp::allocator_traits<Allocator<T>>::destroy(_alloc, _data + (--_size));
+        _destroy(--_size);
         return removed_element;
     }
 
@@ -781,9 +849,9 @@ public:
     constexpr void resize(ull count) {
         if(count > _size){
             if (count > _capacity) reallocate(grow_capacity(count));
-            SP_IF_CONSTEXPR (!spt::is_trivially_default_constructible<T>::value) _SP_EXPLICIT_UNROLLED_(i, _size, count, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i));
+            SP_IF_CONSTEXPR (!spt::is_trivially_default_constructible<T>::value) _SP_EXPLICIT_UNROLLED_(i, _size, count, _construct(i));
         }
-        else if(count < _size) SP_IF_CONSTEXPR (!spt::is_trivially_destructible_v<T>) _SP_EXPLICIT_UNROLLED_(i, count, _size, sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+i));
+        else if(count < _size) SP_IF_CONSTEXPR (!_trivially_destructible) _SP_EXPLICIT_UNROLLED_(i, count, _size, _destroy(i));
         _size = count;
     }
 
@@ -801,15 +869,15 @@ public:
      */
     _SP_SAFETY_TEMPLATE_
     constexpr void erase(ull index){
-    _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index >= _size) return;
-        sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+index);
-        SP_IF_CONSTEXPR(_trivially_copyable){
-            memmove(_data + index, _data + index + 1, (_size - index - 1) * sizeof(T));
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index >= _size) return;
+        SP_IF_CONSTEXPR(_qualifies_memmove){
+            std::memmove(_data + index, _data + index + 1, (_size - index - 1) * sizeof(T));
+            SP_IF_CONSTEXPR(!_trivially_destructible) _destroy(--_size);
+            else --_size;
         }else{
-            _SP_EXPLICIT_UNROLLED_(i, index, _size - 1, _data[i] = sp::move(_data[i + 1]));
-            sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+_size-1);
+            for(ull i = index; i + 1 < _size; ++i) _data[i] = sp::move(_data[i + 1]);
+            _destroy(--_size);
         }
-       --_size;
     }
 
     /**
@@ -821,7 +889,7 @@ public:
     constexpr void erase_swap(ull index){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index>=_size) throw exceptions::ArrayException("Index out of range.");
         SP_IF_EXPECT(index!=_size-1) _data[index] = sp::move(_data[_size-1]);
-        sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+_size-1);
+        _destroy(_size-1);
         --_size;
     }
 
@@ -832,7 +900,7 @@ public:
     SP_FORCEINLINE constexpr void shrink_to_fit(){
         SP_IF_EXPECT(_size < _capacity){
             SP_IF_NOT_EXPECT(_size == 0){
-                sp::allocator_traits<Allocator<T>>::deallocate(_alloc, _data, _capacity);
+                _deallocate();
                 _data = nullptr;
                 _capacity = 0;
             }else reallocate(_size);
@@ -860,7 +928,7 @@ public:
      * @return the popped value
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr T pop_back(){ return (SP_EXPECT(_size>0,true)) ? pop(_size-1) : pop(0); }
+    constexpr T pop_back() { return pop(_size - 1); }
 
     /**
      * @brief Check if the array contains the specified element.
@@ -879,7 +947,7 @@ public:
      * @return true if all elements are found, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NIP_ constexpr bool contains_all(const array<T, _safety_level>& other){
+    _SP_FUNC_NIP_ constexpr bool contains_all(const array& other){
         _SP_APPLY_UNROLLED_(other._size, SP_IF_NOT_EXPECT(!contains(other[i])) return false);
         return true;
     }
@@ -890,7 +958,7 @@ public:
      * @return true if any element is found, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NIP_ constexpr bool contains_any(const array<T, _safety_level>& other){
+    _SP_FUNC_NIP_ constexpr bool contains_any(const array& other){
         _SP_APPLY_UNROLLED_(other._size, SP_IF_NOT_EXPECT(contains(other[i])) return true);
         return false;
     }
@@ -923,8 +991,8 @@ public:
      * @return new array containing the elements of this array in reverse order
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level> reverse() const {
-        array<T, _safety_level> result(_size);
+    constexpr array reverse() const{
+        array result(_size);
         _SP_APPLY_UNROLLED_(_size, result._data[i] = _data[_size - 1 - i]);
         return result;
     }
@@ -934,12 +1002,14 @@ public:
      * @return reference to this array (enables chaining)
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level>& reverse_(){
+    constexpr array& reverse_(){
         ull i = 0, j = _size - 1;
-        while (i < j) {
-            T temp = _data[i];
-            _data[i++] = _data[j];
-            _data[j--] = temp;
+        while(i < j){
+            SP_IF_CONSTEXPR(_trivially_copyable){
+                T tmp = _data[i];
+                _data[i++] = _data[j];
+                _data[j--] = tmp;
+            }else sp::swap(_data[i++], _data[j--]);
         }
         return *this;
     }
@@ -951,9 +1021,9 @@ public:
      * @return new array with reversed elements in the specified range
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level> reverse_range(ull start, ull end) const {
+    constexpr array reverse_range(ull start, ull end) const{
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start>=end||end>_size||_size==0) throw exceptions::ArrayException("Invalid range.");
-        array<T, _safety_level> result = *this;
+        array result = *this;
         --end;
         while (start < end){
             T tmp = result._data[start];
@@ -971,7 +1041,7 @@ public:
      * @warning modifies the original array
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level>& reverse_range_(ull start, ull end){
+    constexpr array& reverse_range_(ull start, ull end){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start>=end||end>_size||_size==0) throw exceptions::ArrayException("Invalid range.");
         --end;
         while(start<end){
@@ -988,8 +1058,8 @@ public:
      * @return new array with rotated elements
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level> rotate_left(ull num) const {
-        array<T, _safety_level> result = *this;
+    constexpr array rotate_left(ull num) const {
+        array result = *this;
         result.template rotate_left_<safety>(num);
         return result;
     }
@@ -1001,7 +1071,7 @@ public:
      * @warning modifies the original array
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level>& rotate_left_(ull num) {
+    constexpr array& rotate_left_(ull num) {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size <= 1 || num == 0) return *this;
         num %= _size;
         reverse_range_(0, num);
@@ -1016,8 +1086,8 @@ public:
      * @return new array with rotated elements
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level> rotate_right(ull num) const {
-        array<T, _safety_level> result = *this;
+    constexpr array rotate_right(ull num) const {
+        array result = *this;
         result.template rotate_right_<safety>(num);
         return result;
     }
@@ -1029,7 +1099,7 @@ public:
      * @warning modifies the original array
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr array<T, _safety_level>& rotate_right_(ull num) {
+    constexpr array& rotate_right_(ull num) {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size <= 1 || num == 0) return *this;
         num = num % _size;
         return rotate_left_<safety>(_size - num);
@@ -1059,9 +1129,6 @@ public:
         return _size;
     }
 
-
-
-
     /**
      * @brief Find the last occurrence of the specified value.
      * @param value element to find
@@ -1069,20 +1136,8 @@ public:
      */
     _SP_SAFETY_TEMPLATE_
     SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_last(type_param value) const{
-    #if __SP_UNROLL_LOOPS__ == 1
-        ull i = _size-1;
-        while(i>=3){
-            SP_IF_NOT_EXPECT(_data[i]==value) return i;
-            SP_IF_NOT_EXPECT(_data[i-1]==value) return i-1;
-            SP_IF_NOT_EXPECT(_data[i-2]==value) return i-2;
-            SP_IF_NOT_EXPECT(_data[i-3]==value) return i-3;
-            i -= 4;
-        }
-        i++;
-    while(i>0) { SP_IF_NOT_EXPECT(_data[i-1]==value) return i-1; i--; }
-    #else
-    for (ull i = _size; i > 0; i--) SP_IF_NOT_EXPECT(_data[i - 1] == value) return i - 1;
-    #endif
+        SP_IF_NOT_EXPECT(_size==0) return _size;
+        for (ull i = _size; i > 0; i--) SP_IF_NOT_EXPECT(_data[i - 1] == value) return i - 1;
         return _size;
     }
 
@@ -1117,20 +1172,8 @@ public:
      */
     template <short safety = _safety_level, typename Func>
     SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_last_if(Func predicate) const{
-    #if __SP_UNROLL_LOOPS__ == 1
-        ull i = _size-1;
-        while(i>=3){
-            SP_IF_NOT_EXPECT(predicate(_data[i])) return i;
-            SP_IF_NOT_EXPECT(predicate(_data[i - 1])) return i - 1;
-            SP_IF_NOT_EXPECT(predicate(_data[i - 2])) return i - 2;
-            SP_IF_NOT_EXPECT(predicate(_data[i - 3])) return i - 3;
-            i -= 4;
-        }
-        i++;
-    while(i>0) { SP_IF_NOT_EXPECT(predicate(_data[i-1])) return i-1; i--; }
-    #else
+        SP_IF_NOT_EXPECT(_size==0) return _size;
         for (ull i = _size; i > 0; i--) SP_IF_NOT_EXPECT(predicate(_data[i - 1])) return i - 1;
-    #endif
         return _size;
     }
 
@@ -1234,7 +1277,7 @@ public:
      * @return *this: enables chaining
      */
     template <typename Comp>
-    SP_FORCEINLINE constexpr array<T, _safety_level>& sort_by_(Comp comp) {
+    SP_FORCEINLINE constexpr array& sort_by_(Comp comp) {
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_size == 0) throw exceptions::ArrayException("Cannot sort an empty array.");
         std::sort(_data, _data + _size, comp);
         return *this;
@@ -1249,9 +1292,9 @@ public:
      * @throws ArrayException if the array is empty and safety level is 1+
      */
     template <typename Comp>
-    SP_FORCEINLINE constexpr array<T, _safety_level> sort_by(Comp comp) {
+    SP_FORCEINLINE constexpr array sort_by(Comp comp) {
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_size == 0)throw exceptions::ArrayException("Cannot sort an empty array.");
-        array<T, _safety_level> result(*this);
+        array result(*this);
         std::sort(result._data, result._data + result._size, comp);
         return result;
     }
@@ -1261,17 +1304,18 @@ public:
      * @param value element to fill the array with
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr array& fill(type_param value) {
+    SP_FORCEINLINE constexpr array& fill(type_param value){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size == 0) throw exceptions::ArrayException("Cannot fill an empty array.");
-    
-        if(value == 0){
-            std::memset(_data, 0, _size * sizeof(T));
-        }else{
-            for(size_type i = 0; i < _size; ++i){
-                _data[i] = value;
+
+        SP_IF_CONSTEXPR(_trivially_copyable){
+            SP_IF_CONSTEXPR(spt::is_integral_v<T> || spt::is_floating_point_v<T> || spt::is_pointer_v<T>){
+                if(value == T{}){
+                    std::memset(_data, 0, _size * sizeof(T));
+                    return *this;
+                }
             }
         }
-        
+        _SP_APPLY_UNROLLED_(_size, _data[i] = value);
         return *this;
     }
 
@@ -1280,10 +1324,11 @@ public:
      * @param other array to swap with
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void swap(array<T, _safety_level>& other) noexcept{
+    SP_FORCEINLINE constexpr void swap(array& other) noexcept{
         sp::swap(_data, other._data);
         sp::swap(_size, other._size);
         sp::swap(_capacity, other._capacity);
+        sp::swap(_alloc, other._alloc);
     }
 
     /**
@@ -1292,7 +1337,7 @@ public:
      * @return true if the array starts with the prefix, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool starts_with(const array<T, _safety_level>& prefix) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool starts_with(const array& prefix) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(prefix._size > _size) return false;
         _SP_APPLY_UNROLLED_(prefix._size, SP_IF_NOT_EXPECT(!(_data[i]==prefix._data[i])) return false);
         return true;
@@ -1304,7 +1349,7 @@ public:
      * @return true if the array ends with the suffix, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool ends_with(const array<T, _safety_level>& suffix) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool ends_with(const array& suffix) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(suffix._size > _size) return false;
         _SP_APPLY_UNROLLED_(suffix._size, SP_IF_NOT_EXPECT(!(_data[_size - suffix._size + i] == suffix._data[i])) return false);
         return true;
@@ -1316,7 +1361,7 @@ public:
      * @return true if the arrays are equal, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool equals(const array<T, _safety_level>& other) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool equals(const array& other) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size != other._size) return false;
         SP_IF_CONSTEXPR (_trivially_copyable && sizeof(T) == sizeof(int)){
             return std::memcmp(_data, other._data, _size * sizeof(T)) == 0;
@@ -1333,7 +1378,7 @@ public:
      * @return true if the ranges are equal, false otherwise
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool equals_range(const array<T, _safety_level>& other, ull start, ull length) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr bool equals_range(const array& other, ull start, ull length) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start + length > _size || length > other._size) return false;
         _SP_APPLY_UNROLLED_(length, SP_IF_NOT_EXPECT(!(_data[start + i] == other._data[i])) return false);
         return true;
@@ -1358,22 +1403,8 @@ public:
     template <typename Func>
     SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_last_if_not(Func predicate) const{
         _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_size == 0) return _size;
-    #if __SP_UNROLL_LOOPS__ == 1
-        ull i = _size;
-        while(i >= 4){
-            i -=4;
-            SP_IF_NOT_EXPECT(!predicate(_data[i+3])) return i+3;
-            SP_IF_NOT_EXPECT(!predicate(_data[i+2])) return i+2;
-            SP_IF_NOT_EXPECT(!predicate(_data[i+1])) return i+1;
-            SP_IF_NOT_EXPECT(!predicate(_data[i])) return i;
-        }
-        while(i > 0){
-            i--;
-            SP_IF_NOT_EXPECT(!predicate(_data[i])) return i;
-        }
-    #else
-    for(ull i = _size-1; i > 0; i--) SP_IF_NOT_EXPECT(!predicate(_data[i])) return i;
-    #endif
+        for(ull i = _size-1; i > 0; i--) SP_IF_NOT_EXPECT(!predicate(_data[i])) return i;
+        SP_IF_NOT_EXPECT(!predicate(_data[0])) return 0;
         return _size;
     }
 
@@ -1421,7 +1452,7 @@ public:
      * @return index of the start of the subarray, or size() if not found
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_range(const array<T, _safety_level>& subarray) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_range(const array& subarray) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(subarray._size == 0 || subarray._size > _size) return _size;
         for (ull i = 0; i <= _size - subarray._size; i++) {
             bool match = true;
@@ -1442,7 +1473,7 @@ public:
      * @return index of the start of the last occurrence of the subarray, or size() if not found
      */
     _SP_SAFETY_TEMPLATE_
-    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_last_range(const array<T, _safety_level>& subarray) const {
+    SP_NODISCARD SP_PURE SP_FORCEINLINE constexpr ull find_last_range(const array& subarray) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(subarray._size == 0 || subarray._size > _size) return _size;
         for (ull i = _size - subarray._size; i != (ull)-1; i--) {
             bool match = true;
@@ -1497,9 +1528,9 @@ public:
      * @return a new array containing the sliced elements
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NI_ constexpr array<T, _safety_level> slice(ull start, ull length) const {
+    _SP_FUNC_NI_ constexpr array slice(ull start, ull length) const {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start + length > _size) throw exceptions::ArrayException("Slice out of range.");
-        array<T, _safety_level> result(length);
+        array result(length);
         _SP_APPLY_UNROLLED_(length, result[i] = _data[start+i]);
         return result;
     }
@@ -1512,9 +1543,9 @@ public:
     _SP_SAFETY_TEMPLATE_
     SP_FORCEINLINE constexpr void erase_range(ull start, ull length){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start + length > _size) throw exceptions::ArrayException("Range out of range.");
-        _SP_EXPLICIT_UNROLLED_(i, start, start + length, sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+i));
-        _SP_EXPLICIT_UNROLLED_(i, start + length, _size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i-length,sp::move(_data[i])));
-        _SP_EXPLICIT_UNROLLED_(i, _size - length, _size, sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+i));
+        _SP_EXPLICIT_UNROLLED_(i, start, start + length, _destroy(i));
+        _SP_EXPLICIT_UNROLLED_(i, start + length, _size, _construct(i-length,sp::move(_data[i])));
+        _SP_EXPLICIT_UNROLLED_(i, _size - length, _size, _destroy(i));
         _size -= length;
     }
 
@@ -1524,12 +1555,16 @@ public:
      * @param other array to insert
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void insert_range(ull index, const array<T, _safety_level>& other){
+    SP_FORCEINLINE constexpr void insert_range(ull index, const array& other) {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index > _size) throw exceptions::ArrayException("Index out of range.");
-        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size + other._size > _capacity) reallocate(grow_capacity(_size + other._size));
-        for(ull i = _size + other._size - 1; i >= index + other._size; i--) sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,sp::move(_data[i - other._size]));
-        _SP_APPLY_UNROLLED_(other._size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+index+i,other._data[i]));
-        _size += other._size;
+        const ull old_size = _size;
+        const ull add = other._size;
+        SP_IF_NOT_EXPECT(add == 0) return;
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(old_size + add > _capacity) reallocate(grow_capacity(old_size + add));
+        for(ull i = old_size; i-- > index;) { _construct(i + add, sp::move(_data[i])); }
+        SP_IF_CONSTEXPR(!_trivially_destructible) { for(ull i = index; i < old_size; ++i) _destroy(i); }
+        _SP_APPLY_UNROLLED_(add, _construct(index + i, other._data[i]));
+        _size = old_size + add;
     }
 
     /**
@@ -1537,9 +1572,9 @@ public:
      * @param other array to append
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void append(const array<T, _safety_level>& other){
+    SP_FORCEINLINE constexpr void append(const array& other){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size + other._size > _capacity) reallocate(grow_capacity(_size + other._size));
-        _SP_APPLY_UNROLLED_(other._size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+_size+i,other._data[i]));
+        _SP_APPLY_UNROLLED_(other._size, _construct(_size+i,other._data[i]));
         _size += other._size;
     }
 
@@ -1548,11 +1583,8 @@ public:
      * @param other array to prepend
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void prepend(const array<T, _safety_level>& other){
-        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size + other._size > _capacity) reallocate(grow_capacity(_size + other._size));
-        for(ull i = _size + other._size - 1; i >= other._size; i--) sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,sp::move(_data[i - other._size]));
-        _SP_APPLY_UNROLLED_(other._size, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i,other._data[i]));
-        _size += other._size;
+    SP_FORCEINLINE constexpr void prepend(const array& other){
+        insert_range(0, other);
     }
 
     /**
@@ -1562,7 +1594,7 @@ public:
      * @param other array to replace with
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void replace_range(ull start, ull length, const array<T, _safety_level>& other){
+    SP_FORCEINLINE constexpr void replace_range(ull start, ull length, const array& other){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(start + length > _size) throw exceptions::ArrayException("Range out of range.");
         if(length != other._size){
             erase_range(start, length);
@@ -1577,7 +1609,7 @@ public:
     _SP_SAFETY_TEMPLATE_
     SP_FORCEINLINE constexpr void shrink_by(ull amount){
         SP_IF_NOT_EXPECT(amount >= _size) clear();
-        else { _SP_EXPLICIT_UNROLLED_(i, _size - amount, _size, sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+i)); _size -= amount; }
+        else { _SP_EXPLICIT_UNROLLED_(i, _size - amount, _size, _destroy(i)); _size -= amount; }
     }
 
     /**
@@ -1585,10 +1617,26 @@ public:
      * @param amount amount to grow by
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr void grow_by(ull amount){
+    SP_FORCEINLINE constexpr void grow_by(ull amount) {
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size + amount > _capacity) reallocate(grow_capacity(_size + amount));
-        _SP_APPLY_UNROLLED_(_size + amount, sp::allocator_traits<Allocator<T>>::construct(_alloc,_data+i));
-        _size += amount;
+        const ull old_size = _size;
+        SP_IF_CONSTEXPR(_nothrow_constructible){
+            _SP_EXPLICIT_UNROLLED_(i, old_size, old_size + amount, _construct(i));
+            _size += amount;
+        }else{
+            ull constructed = old_size;
+        #if ___SP_CPP_VER___ >= 20
+            try{
+        #endif
+                for(; constructed < old_size + amount; ++constructed) _construct(constructed);
+                _size = constructed;
+        #if ___SP_CPP_VER___ >= 20
+            }catch(...){
+                for(ull i = old_size; i < constructed; ++i) _destroy(i);
+                throw;
+            }
+        #endif
+        }
     }
 
      /**
@@ -1598,7 +1646,7 @@ public:
     SP_FORCEINLINE constexpr void trim(){
         T comparison = T();
         while(_size > 0 && _data[_size - 1] == comparison) {
-            sp::allocator_traits<Allocator<T>>::destroy(_alloc,_data+_size-1);
+            _destroy(_size-1);
             _size--;
         }
     }
@@ -1609,8 +1657,8 @@ public:
      * @return new array with mapped values
      */
     template <typename Func>
-    _SP_FUNC_NI_ constexpr array<T, _safety_level> map(Func func) const {
-        array<T, _safety_level> result(_size);
+    _SP_FUNC_NI_ constexpr array map(Func func) const {
+        array result(_size);
         _SP_APPLY_UNROLLED_(_size, result[i] = func(_data[i]));
         return result;
     }
@@ -1621,8 +1669,8 @@ public:
      * @return new array with filtered values
      */
     template <typename Func>
-    _SP_FUNC_NI_ constexpr array<T, _safety_level> filter(Func predicate) const{
-        array<T, _safety_level> result;
+    _SP_FUNC_NI_ constexpr array filter(Func predicate) const{
+        array result;
         _SP_APPLY_UNROLLED_(_size, if(predicate(_data[i])) result.push_back(_data[i]));
         return result;
     }
@@ -1634,11 +1682,23 @@ public:
      * @warning modifies the original
      */
     template <typename Func>
-    SP_FORCEINLINE constexpr array<T, _safety_level>& filter_(Func predicate) {
-        _SP_APPLY_UNROLLED_(_size, if(!predicate(_data[i])){
-            erase(i);
-            i--;
-        });
+    SP_FORCEINLINE constexpr array& filter_(Func predicate){
+        ull write = 0;
+        for(ull read = 0; read < _size; ++read){
+            if(predicate(_data[read])){
+                if(write != read){
+                    SP_IF_CONSTEXPR(_qualifies_memmove)
+                        _data[write] = _data[read]; 
+                    else
+                        _data[write] = sp::move(_data[read]);
+                }
+                ++write;
+            }
+        }
+        SP_IF_CONSTEXPR(!_trivially_destructible){
+            _SP_EXPLICIT_UNROLLED_(i, write, _size, _destroy(i));
+        }
+        _size = write;
         return *this;
     }
 
@@ -1660,8 +1720,8 @@ public:
      * @return resulting array
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NI_ constexpr array<T, _safety_level> unique(){
-        array<T, _safety_level> result;
+    _SP_FUNC_NI_ constexpr array unique(){
+        array result;
         _SP_APPLY_UNROLLED_(_size, if(!result.contains(_data[i])) result.push_back(_data[i]));
         return result;
     }
@@ -1672,8 +1732,8 @@ public:
      * @warning modifies the original
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr array<T, _safety_level>& unique_(){
-        array<T, _safety_level> result;
+    SP_FORCEINLINE constexpr array& unique_(){
+        array result;
         _SP_APPLY_UNROLLED_(_size, if(!result.contains(_data[i])) result.push_back(_data[i]));
         swap(result);
         return *this;
@@ -1684,8 +1744,9 @@ public:
      * @return result: The filtered array
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NI_ constexpr array<T, _safety_level> dedupe_consecutive(){
-        array<T, _safety_level> result;
+    _SP_FUNC_NI_ constexpr array dedupe_consecutive(){
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size==0) throw exceptions::ArrayException("Cannot dedupe an empty array.");
+        array result;
         result.push_back(_data[0]);
         _SP_EXPLICIT_UNROLLED_(i, 1, _size, if(!(_data[i]==_data[i-1])) result.push_back(_data[i]));
         return result;
@@ -1697,9 +1758,9 @@ public:
      * @warning modifies the original
      */
     _SP_SAFETY_TEMPLATE_
-    SP_FORCEINLINE constexpr array<T, _safety_level>& dedupe_consecutive_(){
-        _SP_CHECK_SAFETY_(1) if(_size==0)_SP_UNLIKELY_ throw exceptions::ArrayException("Cannot dedupe an empty array.");
-        array<T, _safety_level> result;
+    SP_FORCEINLINE constexpr array& dedupe_consecutive_(){
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size==0) throw exceptions::ArrayException("Cannot dedupe an empty array.");
+        array result;
         result.push_back(_data[0]);
         _SP_EXPLICIT_UNROLLED_(i, 1, _size, if(!(_data[i]==_data[i-1])) result.push_back(_data[i]));
         swap(result);
@@ -1757,8 +1818,8 @@ public:
      * @return new array filled with the specified value
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NI_ static constexpr array<T, _safety_level> filled(ull size, type_param value) {
-        array<T, _safety_level> arr(size);
+    _SP_FUNC_NI_ static constexpr array filled(ull size, type_param value) {
+        array arr(size);
         _SP_APPLY_UNROLLED_(size, arr[i] = value);
         return arr;
     }
@@ -1769,8 +1830,8 @@ public:
      * @return new array with the specified capacity
      */
     _SP_SAFETY_TEMPLATE_
-    _SP_FUNC_NI_ static constexpr array<T, _safety_level> with_capacity(ull capacity) {
-        array<T, _safety_level> arr;
+    _SP_FUNC_NI_ static constexpr array with_capacity(ull capacity) {
+        array arr;
         arr.reserve(capacity);
         return arr;
     }
@@ -1929,8 +1990,8 @@ public:
      * @return new `array<U>` of the same size
      */
     template <typename U, typename Func>
-    SP_NODISCARD SP_FORCEINLINE constexpr array<U, _safety_level, Allocator> transform_to(Func func) const {
-        array<U, _safety_level, Allocator> result(_size);
+    SP_NODISCARD SP_FORCEINLINE constexpr array<U, _safety_level, Alloc> transform_to(Func func) const {
+        array<U, _safety_level, Alloc> result(_size);
         _SP_APPLY_UNROLLED_(_size, result[i] = func(_data[i]));
         return result;
     }
@@ -1945,8 +2006,8 @@ public:
     constexpr void stable_partition(ull pivot_index){
         _SP_CHECK_SAFETY_(1) if (pivot_index >= _size)_SP_UNLIKELY_ throw exceptions::ArrayException("Index out of range.");
         T pivot = _data[pivot_index];
-        array<T, _safety_level> less;
-        array<T, _safety_level> greater_equal;
+        array less;
+        array greater_equal;
         for(ull i = 0; i < _size; i++){
             if(_data[i] < pivot) less.push_back(_data[i]); 
             else greater_equal.push_back(_data[i]);
