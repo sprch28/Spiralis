@@ -18,7 +18,7 @@
     #include <mach/arm/vm_param.h>
 #endif
 
-namespace sp {
+namespace sp{
     struct placement_tag {};
     
     template <typename _Alloc, typename = void> struct allocator_ext{
@@ -38,77 +38,95 @@ inline void operator delete(void*, sp::placement_tag, void*) noexcept {}
 
 namespace sp{
 
-class _spiral_alloc_traits{
-public:
-    // Optimization flag: if a type is trivially copyable, containers can bypass 
-    // individual copy/move construction loops and use raw memory operations (e.g., std::memcpy).
-    static constexpr bool can_avoid_construct_on_trivially_copyable = true;
+template <
+    bool IsStateless = true,
+    bool IsThreadSafe = false,
+    bool IsNothrowAllocate = false,
+    bool DeallocateIsNoop = false,
+    bool IsZeroInitialized = false,
+    bool SupportsInPlaceGrow = false
+>
+struct _spiral_alloc_traits{
+    static constexpr bool is_stateless() noexcept{
+        return IsStateless;
+    }
 
-    // Bitwise movable flag: indicates whether objects stored by the allocator can be 
-    // safely relocated in memory using raw copies (std::memmove / std::memcpy) rather than 
-    // invoking individual move constructors and destructors.
-    static constexpr bool is_bitwise_movable = false;
+    static constexpr bool is_thread_safe() noexcept{
+        return IsThreadSafe;
+    }
 
-    // No-throw allocation flag: specifies whether the allocate() method is guaranteed 
-    // never to throw an exception (e.g., returning nullptr or terminating instead of throwing bad_alloc).
-    static constexpr bool is_nothrow_allocate = false; 
+    static constexpr bool is_nothrow_allocate() noexcept{
+        return IsNothrowAllocate;
+    }
 
-    // Stateless flag: indicates the allocator instance holds zero internal state (no pointers, 
-    // sizes, or custom metadata), allowing containers to apply the Empty Base Optimization (EBO) to save storage space.
-    static constexpr bool is_stateless = true;  
+    static constexpr bool deallocate_is_noop() noexcept{
+        return DeallocateIsNoop;
+    }
 
-    // In-place growth flag: tells the container whether the allocator can expand an 
-    // existing memory block in-place (leveraging OS extensions like mremap or VirtualAlloc) 
-    // to avoid the overhead of reallocating, copying, and freeing.
-    static constexpr bool supports_in_place_grow = false; 
+    static constexpr bool is_zero_initialized() noexcept{
+        return IsZeroInitialized;
+    }
 
-    // Thread safety flag: declares whether allocate() and deallocate() can be 
-    // invoked concurrently from multiple threads without requiring external locking mechanisms.
-    static constexpr bool is_thread_safe = false; 
+    static constexpr bool supports_in_place_grow() noexcept{
+        return SupportsInPlaceGrow;
+    }
 };
 
+static SP_INLINE17 constexpr _spiral_alloc_traits<false,false,false,false,false,false> _default_spiral_alloc_traits;
+
+
+template <typename Alloc, typename = void>
+struct _detect_spiral_alloc_traits {
+    using type = decltype(_default_spiral_alloc_traits);
+};
 
 template <typename Alloc>
-struct allocator_traits : public _spiral_alloc_traits{
-    using allocator_type = Alloc;
-    using value_type = typename Alloc::value_type;
+struct _detect_spiral_alloc_traits<Alloc, spt::void_t<decltype(Alloc::traits)>> {
+    using type = spt::remove_cv_t<spt::remove_reference_t<decltype(Alloc::traits)>>;
+};
 
-    using pointer       = typename Alloc::value_type*; 
-    using const_pointer = const typename Alloc::value_type*;
-    using size_type     = __SP_SIZE_TYPE__;
+template <typename Alloc>
+struct allocator_traits{
+    using allocator_type  = Alloc;
+    using value_type      = typename Alloc::value_type;
+    using pointer         = value_type*;
+    using const_pointer   = const value_type*;
+    using size_type       = __SP_SIZE_TYPE__;
     using difference_type = ptrdiff_t;
 
-    // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-    // SAFE DETECTION-BASED OPTIMIZATION TRAITS
-    // Each detector checks if Alloc defines the flag; otherwise, it falls back to _spiral_alloc_traits defaults.
-
-    template <typename A> using _triv_copy_t = spt::bool_constant<A::can_avoid_construct_on_trivially_copyable>;
-    using can_avoid_construct_on_trivially_copyable = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::can_avoid_construct_on_trivially_copyable>, _triv_copy_t, Alloc>::type;
-
-    template <typename A> using _bitwise_movable_t = spt::bool_constant<A::is_bitwise_movable>;
-    using is_bitwise_movable = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::is_bitwise_movable>, _bitwise_movable_t, Alloc>::type;
-
-    template <typename A> using _nothrow_alloc_t = spt::bool_constant<A::is_nothrow_allocate>;
-    using is_nothrow_allocate = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::is_nothrow_allocate>, _nothrow_alloc_t, Alloc>::type;
-
-    template <typename A> using _stateless_t = spt::bool_constant<A::is_stateless>;
-    using is_stateless = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::is_stateless>, _stateless_t, Alloc>::type;
-
-    template <typename A> using _in_place_grow_t = spt::bool_constant<A::supports_in_place_grow>;
-    using supports_in_place_grow = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::supports_in_place_grow>, _in_place_grow_t, Alloc>::type;
-
-    template <typename A> using _thread_safe_t = spt::bool_constant<A::is_thread_safe>;
-    using is_thread_safe = typename spt::detected_or<spt::bool_constant<_spiral_alloc_traits::is_thread_safe>, _thread_safe_t, Alloc>::type;
-
-    static constexpr bool can_avoid_construct_on_trivially_copyable_v = can_avoid_construct_on_trivially_copyable::value;
-    static constexpr bool is_bitwise_movable_v = is_bitwise_movable::value;
-    static constexpr bool is_nothrow_allocate_v = is_nothrow_allocate::value;
-    static constexpr bool is_stateless_v = is_stateless::value;
-    static constexpr bool supports_in_place_grow_v = supports_in_place_grow::value;
-    static constexpr bool is_thread_safe_v = is_thread_safe::value;
+    using traits_type = typename _detect_spiral_alloc_traits<Alloc>::type;
 
     // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-    // SAFE DETECTION-BASED ALLOCATOR TRAITS
+    // ALLOCATOR CONTRACT QUERIES (FROM Alloc::traits OR _default_spiral_alloc_traits)
+
+    static constexpr bool is_stateless() noexcept{
+        return traits_type::is_stateless();
+    }
+    static constexpr bool is_thread_safe() noexcept{
+        return traits_type::is_thread_safe();
+    }
+    static constexpr bool is_nothrow_allocate() noexcept{
+        return traits_type::is_nothrow_allocate();
+    }
+    static constexpr bool deallocate_is_noop() noexcept{
+        return traits_type::deallocate_is_noop();
+    }
+    static constexpr bool is_zero_initialized() noexcept{
+        return traits_type::is_zero_initialized();
+    }
+    static constexpr bool supports_in_place_grow() noexcept{
+        return traits_type::supports_in_place_grow();
+    }
+
+    static constexpr bool is_stateless_v = is_stateless();
+    static constexpr bool is_thread_safe_v = is_thread_safe();
+    static constexpr bool is_nothrow_allocate_v = is_nothrow_allocate();
+    static constexpr bool deallocate_is_noop_v = deallocate_is_noop();
+    static constexpr bool is_zero_initialized_v = is_zero_initialized();
+    static constexpr bool supports_in_place_grow_v = supports_in_place_grow();
+
+    // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+    // CONTAINER PROPAGATION & EQUALITY TRAITS
 
     template <typename A> using _copy_assign_t = typename A::propagate_on_container_copy_assignment;
     using propagate_on_container_copy_assignment = typename spt::detected_or<spt::false_type, _copy_assign_t, Alloc>::type;
@@ -120,7 +138,7 @@ struct allocator_traits : public _spiral_alloc_traits{
     using propagate_on_container_swap = typename spt::detected_or<spt::false_type, _swap_t, Alloc>::type;
 
     template <typename A> using _is_equal_t = typename A::is_always_equal;
-    using is_always_equal = typename spt::detected_or<spt::bool_constant<spt::is_empty_v<Alloc>>, _is_equal_t, Alloc>::type;
+    using is_always_equal = typename spt::detected_or<spt::bool_constant<is_stateless_v>, _is_equal_t, Alloc>::type;
 
     // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
     // SELECT ON CONTAINER COPY CONSTRUCTION
@@ -128,20 +146,20 @@ struct allocator_traits : public _spiral_alloc_traits{
     template <typename A>
     using _select_on_copy_expr = decltype(spt::declval<const A&>().select_on_container_copy_construction());
 
-    static SP_FORCEINLINE Alloc select_on_container_copy_construction(const Alloc& a){
+    static SP_FORCEINLINE Alloc select_on_container_copy_construction(const Alloc& a) {
         return _select_on_copy_impl(spt::is_detected<_select_on_copy_expr, Alloc>{}, a);
     }
     template <typename A>
-    static SP_FORCEINLINE Alloc _select_on_copy_impl(spt::true_type, const A& a){
+    static SP_FORCEINLINE Alloc _select_on_copy_impl(spt::true_type, const A& a) {
         return a.select_on_container_copy_construction();
     }
     template <typename A>
-    static SP_FORCEINLINE Alloc _select_on_copy_impl(spt::false_type, const A& a){
-        return A(a);
+    static SP_FORCEINLINE Alloc _select_on_copy_impl(spt::false_type, const A& a) {
+        return Alloc(a);
     }
 
     // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-    // EXPRESSION DETECTORS
+    // ELEMENT CONSTRUCTION / DESTRUCTION & ALLOCATION HOOKS
 
     template <typename A, typename T, typename... Args>
     using construct_expr = decltype(spt::declval<A>().construct(spt::declval<T*>(), spt::declval<Args>()...));
@@ -179,6 +197,9 @@ struct allocator_traits : public _spiral_alloc_traits{
         a.deallocate(p, n);
     }
 
+    // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+    // IN-PLACE GROWTH HOOK
+
     template <typename A, typename Ptr, typename Size>
     using in_place_grow_expr = decltype(A::in_place_grow(spt::declval<Ptr>(), spt::declval<Size>(), spt::declval<Size>()));
 
@@ -186,12 +207,10 @@ struct allocator_traits : public _spiral_alloc_traits{
     static SP_FORCEINLINE bool in_place_grow(Alloc& a, Ptr p, Size old_n, Size new_n) noexcept {
         return in_place_grow_impl(spt::is_detected<in_place_grow_expr, Alloc, Ptr, Size>{}, a, p, old_n, new_n);
     }
-
     template <typename Ptr, typename Size>
     static SP_FORCEINLINE bool in_place_grow_impl(spt::true_type, Alloc& a, Ptr p, Size old_n, Size new_n) noexcept {
         return Alloc::in_place_grow(p, old_n, new_n);
     }
-
     template <typename Ptr, typename Size>
     static SP_FORCEINLINE bool in_place_grow_impl(spt::false_type, Alloc&, Ptr, Size, Size) noexcept {
         return false;
@@ -200,8 +219,9 @@ struct allocator_traits : public _spiral_alloc_traits{
 
 
 template <typename T>
-class allocator : public _spiral_alloc_traits{
+class allocator{
 public:
+    static SP_INLINE17 constexpr _spiral_alloc_traits<true, true, false, false, false, false> traits{};
     using value_type = T;
     constexpr allocator() noexcept = default;
     template <typename U>
@@ -226,13 +246,12 @@ public:
     }
     static constexpr size_type get_alignment() { return 0; }
     SP_CONSTEXPR20 ~allocator() noexcept = default;
-
-    static constexpr bool is_thread_safe = true; 
 };
 
 template <typename T>
-class aligned_allocator : public _spiral_alloc_traits{
+class aligned_allocator{
 public:
+    static SP_INLINE17 constexpr _spiral_alloc_traits<true, true, false, false, false, false> traits{};
     using value_type = T;
 
     constexpr aligned_allocator() noexcept = default;
@@ -262,13 +281,16 @@ public:
 
     static constexpr size_type get_alignment() { return sp_cache_line_size; }
     SP_CONSTEXPR20 ~aligned_allocator() noexcept = default;
-
-    static constexpr bool is_thread_safe = true;
 };
 
 template <typename T>
-class page_allocator : public _spiral_alloc_traits{
+class page_allocator{
 public:
+#if ___SP_USING_PLATFORM_LINUX___
+    static SP_INLINE17 constexpr _spiral_alloc_traits<true, true, false, false, false, true> traits;
+#else
+    static SP_INLINE17 constexpr _spiral_alloc_traits<true, true, false, false, false, false> traits{};
+#endif
     using value_type = T;
 
     constexpr page_allocator() noexcept = default;
@@ -327,9 +349,6 @@ public:
 
     static constexpr size_type get_alignment() { return 4096; }
     SP_CONSTEXPR20 ~page_allocator() noexcept = default;
-
-    static constexpr bool supports_in_place_grow = true;
-    static constexpr bool is_thread_safe = true;
 };
 
 template <typename T, typename U>
@@ -340,11 +359,12 @@ bool operator!=(const page_allocator<T>&, const page_allocator<U>&) noexcept { r
 #if ___SP_CPP_VER___ >= 17
 
 template <typename T, size_type N>
-class unbinded_stack_allocator : public _spiral_alloc_traits{
+class unbinded_stack_allocator{
 private:
     alignas(T) char buffer[N * sizeof(T)];
     size_type offset = 0;
 public:
+    static SP_INLINE17 constexpr _spiral_alloc_traits<false, false, false, true, false, false> traits;
     using value_type = T;
     //using size_type = __SP_SIZE_TYPE__;
     
@@ -358,17 +378,19 @@ public:
     static constexpr size_type capacity_for(size_type n) noexcept { return N; }
     
     SP_FORCEINLINE constexpr T* allocate(size_type n) {
+        SP_IF_NOT_EXPECT(n == 0) return nullptr;
+        constexpr size_type alignment = alignof(T);
+        size_type aligned_offset = (offset + alignment - 1) & ~(alignment - 1);
+        SP_IF_NOT_EXPECT(aligned_offset > sizeof(buffer)) { throw std::bad_alloc(); } // Guard against overflow and out-of-bounds
         size_type bytes_requested = n * sizeof(T);
-        SP_IF_NOT_EXPECT(offset + bytes_requested > sizeof(buffer)) { throw std::bad_alloc(); }
-        void* raw_ptr = (void*)(&buffer[offset]);
-        offset += bytes_requested;
+        SP_IF_NOT_EXPECT(bytes_requested > sizeof(buffer) - aligned_offset) { throw std::bad_alloc(); }
+        void* raw_ptr = static_cast<void*>(&buffer[aligned_offset]);
+        offset = aligned_offset + bytes_requested;
         return static_cast<T*>(raw_ptr);
     }
     
     constexpr void deallocate(T* p, size_type n) noexcept{}
     SP_CONSTEXPR20 ~unbinded_stack_allocator() noexcept = default;
-
-    static constexpr bool is_stateless = false;
 };
 template <ull N = 1024>
 struct binded_stack_allocator {

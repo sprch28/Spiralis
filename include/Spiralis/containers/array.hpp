@@ -65,8 +65,12 @@ private:
     static constexpr bool _trivially_destructible = spt::is_trivially_destructible_v<T>;
     static constexpr bool _nothrow_constructible = spt::is_nothrow_constructible_v<T>;
     static constexpr bool _is_aligned = (spt::get_allocator_alignment<Alloc<T>>() ? 1 : 0);
-    static constexpr bool _qualifies_avoid_construct = sp::allocator_traits<Alloc<T>>::can_avoid_construct_on_trivially_copyable_v&&_trivially_copyable;
-    static constexpr bool _qualifies_memmove = sp::allocator_traits<Alloc<T>>::is_bitwise_movable_v || _trivially_copyable;
+#if ___SP_CPP_VER___ >= 20 // Before C++20, trivially copyable object lifetimes aren't guranteed to start with only allocation
+    static constexpr bool _qualifies_avoid_construct = _trivially_copyable && sp::allocator_traits<Alloc<T>>::is_stateless_v;
+#else
+    static constexpr bool _qualifies_avoid_construct = false;
+#endif
+    static constexpr bool _nothrow_moveable = spt::is_nothrow_move_constructible_v<T> && spt::is_nothrow_move_assignable_v<T>;
     
     alignas((_is_aligned) ? spt::get_allocator_alignment<Alloc<T>>() : sp::max(alignof(Alloc<T>),sp::max(alignof(T*),alignof(ull)))) 
     T* _data;
@@ -121,7 +125,7 @@ private:
 
         T* new_block = true_cap ? _allocate(true_cap) : nullptr;
         if(_size && new_block){
-            SP_IF_CONSTEXPR(_qualifies_memmove){
+            SP_IF_CONSTEXPR(_trivially_copyable){
                 std::memmove(new_block, _data, _size * sizeof(T));
             }else std::uninitialized_copy(_data, _data + _size, new_block);
         }
@@ -152,6 +156,9 @@ private:
     SP_FORCEINLINE constexpr void _destroy(size_type offset){
         sp::allocator_traits<Alloc<T>>::destroy(_alloc, _data+offset);
     }
+
+    template <typename... Args>
+    void _emplace_reallocate(ull index, Args&&... args){}
 
 public:
     using iterator = array_iterator<T>;
@@ -721,12 +728,40 @@ public:
 
     /**
      * @brief Emplace a new element at the specified index.
-     * @param index index to emplace at
-     * @param args arguments to forward to the element constructor
-     * @note Strong exception safety gurantee: construction takes place before modifying size or mutating other elements.
+     * @tparam safety Safety level used for bounds validation.
+     * @tparam Args Types of the arguments forwarded to the element constructor.
+     * @param index Index at which the new element will be inserted.
+     *              Valid range: [0, size()].
+     * @param args Arguments forwarded to T's constructor.
+     * @note If index == size(), the element is appended without shifting existing elements.
+     * @note Middle insertion selects an implementation based on T's construction,
+     *       assignment, and relocation properties:
+     *       - Bitwise-relocatable types use raw memory operations.
+     *       - Types with nonthrowing move operations use in-place shifting.
+     *       - Types with nonthrowing move assignment and copy construction use
+     *         a copy-based in-place shifting strategy.
+     *       - Move-only types with potentially throwing move construction use
+     *         a separate allocation and move-based strategy.
+     *       - Other copy-constructible types use a separate allocation and
+     *         copy-based strategy.
+     * @note Strong exception safety is provided when the selected strategy
+     *       can complete without potentially throwing operations after modifying
+     *       existing elements.
+     * @note Move-only types with potentially throwing move constructors provide
+     *       only the basic exception guarantee. If a move throws, existing
+     *       elements may be left in a moved-from state. This assumes T's throwing
+     *       move constructor leaves its source valid and destructible.
+     * @note If capacity is increased before element construction and a subsequent
+     *       construction throws, the increased capacity may remain.
+     * @warning Middle insertion requires T to be copy-constructible or
+     *          move-constructible unless the allocator provides a valid
+     *          bitwise-relocation guarantee.
      */
-    template <short safety = _safety_level, typename... Args>
-    SP_HOT constexpr void emplace(ull index, Args&&... args){
+    /*template <short safety = _safety_level, typename... Args>
+    SP_HOT SP_CONSTEXPR20 void emplace(ull index, Args&&... args){
+        // Future optimizations: 
+        // Don't blindly call reallocate: Instead, manually reallocate and directly move the new element into the right index: no shifting required
+        // If the above optimization is applied, consider strong exception safety for _capacity on reallocation.
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index > _size) throw exceptions::ArrayException("Index out of range.");
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size >= _capacity) reallocate(grow_capacity(_size + 1));
         T* pos = _data + index;
@@ -735,17 +770,210 @@ public:
             ++_size;
             return;
         }
-        SP_IF_CONSTEXPR(_qualifies_memmove){ // This path can be hard to understand so I'll provide comments.
+        SP_IF_CONSTEXPR(_trivially_copyable){ // This path can be hard to understand so I'll provide comments.
             alignas(T) char temp[sizeof(T)]{}; // We need to allocate enough room for a T object (aligned properly too) on the stack.
             T* temp_ptr = reinterpret_cast<T*>(temp); // We then need to reinterpret our 'temp' buffer as T.
-            sp::allocator_traits<Alloc<T>>::construct(alloc_, temp_ptr, sp::forward<Args>(args)...); // From there, we can construct into the buffer without UB.
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...); // From there, we can construct into the buffer without UB.
+        #if ___SP_CPP_VER___ < 20 // Before c++20, trivial copyability isn't enough to consider an object's lifetime to have started.
+            _construct(_size); // We can start a lifetime with a default constructor.
+        #endif
             std::memmove(pos + 1, pos, (_size - index) * sizeof(T)); // We shift the data over to make room
-            std::memcpy(pos, temp_ptr, sizeof(T)); // From there, we can memcpy the 'temp' buffer into this slot to prevent an unnecessary move-construct and call to _destroy() (_qualifies_memmove ensure we're allowed to do this).
+            std::memcpy(pos, temp_ptr, sizeof(T)); // From there, we can memcpy the 'temp' buffer into this slot to prevent an unnecessary move-construct and call to _destroy() (_trivially_copyable ensure we're allowed to do this).
             ++_size; // Increment our size
-        }else{
-            _construct(_size, sp::move(_data[_size - 1]));
+        }else SP_IF_CONSTEXPR(_nothrow_moveable){
+            _construct(_size, sp::forward<Args>(args)...);
             ++_size;
-            for (ull i = _size - 1; i > index; --i) sp::swap(_data[i], _data[i-1]);
+            for(ull i = _size - 1; i > index; --i) sp::swap(_data[i], _data[i-1]);
+        }else SP_IF_CONSTEXPR(spt::is_nothrow_move_constructible_v<T>){
+            // If it's not nothrow move assignable, we can avoid move-assignment.
+            alignas(T) char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...);
+            _construct(_size, sp::move(_data[_size - 1]));
+            for(ull i = _size - 1; i > index; --i){
+                _destroy(i);
+                _construct(i, sp::move(_data[i - 1])); // This can't throw.
+            }
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, pos);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, pos, sp::move(*temp_ptr));
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+            ++_size;
+        }else SP_IF_CONSTEXPR(spt::is_nothrow_move_assignable_v<T> && spt::is_copy_constructible_v<T>){
+            alignas(T) char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...);
+            try{
+                _construct(_size, _data[_size - 1]);
+            }catch(...){
+                sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+                throw;
+            }
+            for(ull i = _size - 1; i > index; --i) _data[i] = sp::move(_data[i - 1]);
+            _data[index] = sp::move(*temp_ptr);
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+            ++_size;
+        }else SP_IF_CONSTEXPR(!spt::is_copy_constructible_v<T> && spt::is_move_constructible_v<T>){
+            // Basic exception guarantee:
+            // If a move constructor throws, the original array remains valid,
+            // but some elements may be left in a moved-from state.
+            alignas(T) char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...);
+            T* new_data = nullptr;
+            try{
+                new_data = sp::allocator_traits<Alloc<T>>::allocate(_alloc, _capacity);
+                ull num_constructed = 0;
+                try{
+                    for(ull i = 0; i < index; ++i){
+                        sp::allocator_traits<Alloc<T>>::construct( _alloc, new_data + i, sp::move(_data[i]));
+                        ++num_constructed;
+                    }
+                    sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data + index, sp::move(*temp_ptr));
+                    ++num_constructed;
+                    for(ull i = index + 1; i < _size; ++i){
+                        sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data + i, sp::move(_data[i - 1]));
+                        ++num_constructed;
+                    }
+                }catch(...){
+                    for(ull i = 0; i < num_constructed; ++i) sp::allocator_traits<Alloc<T>>::destroy(_alloc, new_data + i);
+                    sp::allocator_traits<Alloc<T>>::deallocate(_alloc, new_data, _capacity);
+                    throw;
+                }
+            }catch(...){
+                sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+                throw;
+            }
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+            destroy_elements();
+            _deallocate();
+            _data = new_data;
+            ++_size;
+        }else{
+            // It has a chance of throwing on construction OR assignment.
+            // Must take the slowest and safest path.
+            // This one's tricky to gurantee strong exception safety.
+            // This approach allocates the same amount of space and copies elements over.
+            // When copying elements at or after 'index', it copies them one space over.
+            T* new_data = sp::allocator_traits<Alloc<T>>::allocate(_alloc, _capacity);
+            ull num_constructed = 0;
+            try{
+                for(ull i = 0; i < index; ++i){
+                    sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+i, _data[i]);
+                    ++num_constructed;
+                }
+                sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+index, sp::forward<Args>(args)...);
+                ++num_constructed;
+                for(ull i = index + 1; i < _size; ++i){
+                    sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+i, _data[i-1]);
+                    ++num_constructed;
+                }
+            }catch(...){
+                for(ull i = 0; i < num_constructed; ++i){
+                    sp::allocator_traits<Alloc<T>>::destroy(_alloc, new_data+i);
+                }
+                sp::allocator_traits<Alloc<T>>::deallocate(_alloc, new_data, _capacity);
+                throw;
+            }
+            destroy_elements();
+            _deallocate();
+            _data = new_data;
+            ++_size;
+        }
+    }*/
+
+    template <short safety = _safety_level, typename... Args>
+    SP_HOT SP_CONSTEXPR20 void emplace(ull index, Args&&... args){
+        // 1. If index out of range, throw.
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index>_size) throw exceptions::spiralis_exception("Index out of range in emplace().");
+        // 2. If size >= capacity:
+            // Call _emplace_reallocate(): 
+                // - Allocates new chunk, constructs directly into requested slot, then moves data appropriately with exception safety.
+                // - This means no shifting required in reallocation.
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size>=_capacity) return _emplace_reallocate(index, sp::forward<Args>(args)...);
+        // 3. If index == _size (hint against this condition):
+            // Use emplace_back logic
+        SP_IF_NOT_EXPECT(index==_size){
+            _construct(_size, sp::forward<Args>(args)...);
+            ++_size;
+            return;
+        }
+        T* pos = _data + index;
+        // 4. If data can be shifted via memmove and has a move constructor
+        SP_IF_CONSTEXPR(_trivially_copyable&&spt::is_nothrow_move_constructible_v<T>){
+            alignas(T) unsigned char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...);
+            SP_IF_CONSTEXPR(spt::is_nothrow_move_constructible_v<T>){
+                _construct(_size, sp::move(_data[_size-1]));
+                std::memmove(pos+1,pos,(_size-index-1) * sizeof(T));
+            }else SP_IF_CONSTEXPR(spt::is_nothrow_default_constructible_v<T>){
+                _construct(_size);
+                std::memmove(pos+1,pos,(_size-index)*sizeof(T));
+            }
+            std::memcpy(pos,temp_ptr,sizeof(T));
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+            ++_size;
+        }
+        // 5. If data can be move-assigned without throwing and either copy-constructed OR default-constructed
+        else SP_IF_CONSTEXPR(spt::is_nothrow_move_assignable_v<T>&&(spt::is_nothrow_copy_constructible_v<T>||spt::is_nothrow_default_constructible_v<T>)){
+            alignas(T) unsigned char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...);
+            SP_IF_CONSTEXPR(spt::is_nothrow_copy_constructible_v<T>) _construct(_size,_data[_size-1]);
+            else _construct(_size);
+            for(ull i = _size-1; i > index; --i) _data[i] = sp::move(_data[i-1]);
+            _data[index] = sp::move(*temp_ptr);
+            ++_size;
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr);
+        }
+        // 6. If data can be move-constructed without throwing:
+        else SP_IF_CONSTEXPR(spt::is_nothrow_move_constructible_v<T>){
+            alignas(T) unsigned char temp[sizeof(T)]{};
+            T* temp_ptr = reinterpret_cast<T*>(temp);
+            sp::allocator_traits<Alloc<T>>::construct(_alloc, temp_ptr, sp::forward<Args>(args)...); // can throw, but data unaffected
+            _construct(_size,sp::move(_data[_size-1])); // Can't throw.
+            for(ull i = _size-1; i > index; --i){
+                _destroy(i); // Can't throw (Allocators must gurantee nothrow destruction)
+                _construct(i,sp::move(_data[i-1])); // Can't throw
+            }
+            _destroy(index); // Can't throw
+            _construct(index, sp::move(*temp_ptr)); // can't throw
+            ++_size;
+            sp::allocator_traits<Alloc<T>>::destroy(_alloc, temp_ptr); // can't throw
+        }
+        // 7. Otherwise:
+        else{
+            // This one has lots of functionality it must cover.
+            // The previous branches indicate T is not:
+                // - (Trivially Copyable & nothrow move-constructible)
+                // - (nothrow move-assignable AND either nothrow copy-constructible or nothrow default-constructible)
+                // - nothrow move-constructible
+            // We must work around those constraints while maintaining strong exception safety.
+            // Note: The below is still a prototype, but it works for now.
+            T* new_data = sp::allocator_traits<Alloc<T>>::allocate(_alloc, _capacity);
+            ull num_constructed = 0;
+            try{
+                for(ull i = 0; i < index; ++i){
+                    sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+i, _data[i]);
+                    ++num_constructed;
+                }
+                sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+index, sp::forward<Args>(args)...);
+                ++num_constructed;
+                for(ull i = index + 1; i < _size; ++i){
+                    sp::allocator_traits<Alloc<T>>::construct(_alloc, new_data+i, _data[i-1]);
+                    ++num_constructed;
+                }
+            }catch(...){
+                for(ull i = 0; i < num_constructed; ++i){
+                    sp::allocator_traits<Alloc<T>>::destroy(_alloc, new_data+i);
+                }
+                sp::allocator_traits<Alloc<T>>::deallocate(_alloc, new_data, _capacity);
+                throw;
+            }
+            destroy_elements();
+            _deallocate();
+            _data = new_data;
+            ++_size;
         }
     }
 
@@ -770,6 +998,7 @@ public:
     /**
      * @brief Emplace a new element at the end of the array.
      * @param args arguments to forward to the element constructor
+     * @note If the container grows capacity then construction throws, the new capacity still remains.
      */
     template <short safety = _safety_level, typename... Args>
     SP_FORCEINLINE SP_HOT constexpr void emplace_back(Args&&... args){
@@ -777,7 +1006,10 @@ public:
         SP_IF_CONSTEXPR(sizeof(T) >= 32){ 
             _SP_PREFETCH_(&_data[_size + 1], 1, 3);
         }
-        _construct(_size, sp::forward<Args>(args)...);
+        SP_IF_CONSTEXPR(_qualifies_avoid_construct)
+            _data[_size] = T(sp::forward<Args>(args)...);
+        else
+            _construct(_size, sp::forward<Args>(args)...);
         ++_size;
     }
 
@@ -794,7 +1026,7 @@ public:
      * @note if new_size exceeds current capacity, the buffer is reallocated to next pow2 of new_size
      */
     _SP_SAFETY_TEMPLATE_
-    constexpr void clear_and_resize(ull new_size){
+    SP_CONSTEXPR20 void clear_and_resize(ull new_size){
         destroy_elements();
         _size = 0;
 
@@ -813,16 +1045,12 @@ public:
             SP_IF_CONSTEXPR(_nothrow_constructible){
                 _SP_APPLY_UNROLLED_(new_size, _construct(i); ++_size);
             }else{
-            #if ___SP_CPP_VER___ >= 20
-                    try{
-            #endif
+                try{
                     _SP_APPLY_UNROLLED_(new_size, _construct(i); ++_size);
-            #if ___SP_CPP_VER___ >= 20
                 }catch(...){
                     destroy_elements();
                     throw;
                 }
-            #endif
             }
         }
     }
@@ -870,7 +1098,7 @@ public:
     _SP_SAFETY_TEMPLATE_
     constexpr void erase(ull index){
         _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(index >= _size) return;
-        SP_IF_CONSTEXPR(_qualifies_memmove){
+        SP_IF_CONSTEXPR(_trivially_copyable){
             std::memmove(_data + index, _data + index + 1, (_size - index - 1) * sizeof(T));
             SP_IF_CONSTEXPR(!_trivially_destructible) _destroy(--_size);
             else --_size;
@@ -1687,7 +1915,7 @@ public:
         for(ull read = 0; read < _size; ++read){
             if(predicate(_data[read])){
                 if(write != read){
-                    SP_IF_CONSTEXPR(_qualifies_memmove)
+                    SP_IF_CONSTEXPR(_trivially_copyable)
                         _data[write] = _data[read]; 
                     else
                         _data[write] = sp::move(_data[read]);

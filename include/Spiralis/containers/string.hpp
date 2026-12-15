@@ -108,11 +108,9 @@ private:
 
         SP_FORCEINLINE SP_HOT constexpr void push_back(char elem){
             _SP_CHECK_SAFETY_LEVEL_(1) SP_IF_NOT_EXPECT(_size==_capacity) reallocate(next_pow2(_capacity+1));
-            SP_IF_CONSTEXPR((spt::is_base_of_v<_spiral_alloc_traits,Allocator<char>>)){
-                SP_IF_CONSTEXPR(Allocator<char>::can_avoid_construct_on_trivially_copyable){
-                    _data[_size++] = elem;
-                    return;
-                }
+            SP_IF_CONSTEXPR(sp::allocator_traits<Allocator<char>>::is_stateless_v){
+                _data[_size++] = elem;
+                return;
             }
             sp::allocator_traits<Allocator<char>>::construct(_alloc,_data+_size,elem);
             _size++;
