@@ -889,7 +889,7 @@ public:
             // Call _emplace_reallocate(): 
                 // - Allocates new chunk, constructs directly into requested slot, then moves data appropriately with exception safety.
                 // - This means no shifting required in reallocation.
-        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size>=_capacity) return _emplace_reallocate(index, sp::forward<Args>(args)...);
+        _SP_CHECK_SAFETY_(1) SP_IF_NOT_EXPECT(_size>=_capacity) reallocate(grow_capacity(_size+1)); //return _emplace_reallocate(index, sp::forward<Args>(args)...);
         // 3. If index == _size (hint against this condition):
             // Use emplace_back logic
         SP_IF_NOT_EXPECT(index==_size){
