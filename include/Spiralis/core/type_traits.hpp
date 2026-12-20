@@ -436,8 +436,28 @@ template<typename T, typename U> struct is_same : false_type {};
 template<typename T> struct is_same<T, T> : true_type{};
 template<typename Base, typename Derived> struct is_base_of : bool_constant<__is_base_of(Base, Derived)> {};
 template<typename From, typename To> struct is_convertible : bool_constant<__is_convertible(From, To)> {};
-template<typename From, typename To> struct is_nothrow_convertible : bool_constant<__is_nothrow_convertible(From, To)> {};
-template<typename T, typename U> struct is_layout_compatible : bool_constant<__is_layout_compatible(T, U)> {};
+
+#if defined(__clang__)
+
+template<typename From, typename To>
+struct is_nothrow_convertible
+    : bool_constant<__is_nothrow_convertible(declval<From>(), declval<To>())> {};
+
+template<typename T, typename U>
+struct is_layout_compatible
+    : bool_constant<__is_layout_compatible(declval<T>(), declval<U>())> {};
+
+#else // GCC (and compatible compilers)
+
+template<typename From, typename To>
+struct is_nothrow_convertible
+    : bool_constant<__is_nothrow_convertible(From, To)> {};
+
+template<typename T, typename U>
+struct is_layout_compatible
+    : bool_constant<__is_layout_compatible(T, U)> {};
+
+#endif
 namespace detail {
     template<typename B, typename D>
     auto test_virtual_base(int) -> bool_constant<

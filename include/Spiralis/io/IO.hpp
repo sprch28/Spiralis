@@ -6,6 +6,11 @@
 
 namespace sp{
 
+// Coming Soon:
+// Splitting up the IO module into abstracted modules (speed & customized streams -> type-aware serialization -> 
+// human-readable prints and conversions -> colored -> formatted (provides many templated formats plus ability to make own) -> 
+// The generic IO module, which has all features)
+
 
 class IO{
 private:

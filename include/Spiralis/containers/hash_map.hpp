@@ -384,7 +384,7 @@ public:
             _states = array<ull, 0, Allocator>(1);
             init_buckets();
         }else if(_count < _buckets.size()){
-            size_type count = next_pow2(_count / threshold);
+            size_type count = next_pow2((size_type)(_count / threshold));
             sp::array<Entry, 0, Allocator> temp(count);
             sp::array<ull, 0, Allocator> temp_states(p_state_array_size(count));
             _max_count = static_cast<size_type>(count * threshold);
