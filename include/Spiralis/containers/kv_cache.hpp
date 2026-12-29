@@ -54,7 +54,7 @@ public:
 
     template <typename U>
     constexpr page_pool_allocator(const page_pool_allocator<U, PoolCapacity>& other) noexcept 
-        : page_size_(other.page_size_for_type<T>()) {}
+        : page_size_(other.template page_size_for_type<T>()) {}
 
     constexpr page_pool_allocator(const page_pool_allocator& other) noexcept 
         : page_size_(other.page_size_), free_count_(0) {}
