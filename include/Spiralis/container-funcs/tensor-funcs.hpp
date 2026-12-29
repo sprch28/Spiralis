@@ -1,7 +1,7 @@
 // Only to be included in tensor.hpp
 
-// to shut up the IDE while working
-#include "../containers/tensor.hpp"
+// to shut up the IDE while working; Make sure to comment before committing
+// #include "../containers/tensor.hpp"
 
 /// @brief Factory class for constructing `sp::tensor` instances.
 /// @note Declared as `friend` inside `sp::tensor` to allow direct access to private members (e.g. `_data`, `_uninit_tag`).
