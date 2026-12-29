@@ -2,6 +2,109 @@
 
 ## [Unreleased]
 
+---
+
+## 2025-01-14
+
+### Added — `include/Spiralis/io/binary_format.hpp`
+
+New binary serialization format for O(1) hash map loading with precomputed hash tables.
+
+#### New Components
+- `hash_id` enum — Identifies hash functor used to build serialized map (basic_hash, identity, fnv1a, murmur3, wyhash, custom)
+- `load_result` enum — Result codes for binary load operations (success, invalid_magic, checksum_mismatch, hash_mismatch, type_size_mismatch, read_error, allocation_failed, threshold_mismatch)
+- `load_result_to_string(load_result)` — Human-readable error messages
+- `binary_map_header` — 64-byte cache-line-aligned on-disk header containing:
+  - Magic bytes "SPMAP01\0" for format identification
+  - Hash function ID for loader validation
+  - Key/value sizes for type compatibility checks
+  - Load-factor threshold percentage
+  - Flags (trivially copyable indicators)
+  - Entry count, capacity, states array size
+  - Byte offsets to bucket and states arrays
+  - XOR checksum for corruption detection
+- `detail::hash_to_id<Hash>` — Compile-time mapping from hash functor type to hash_id
+
+#### Design Properties
+- Header is exactly 64 bytes (one cache line) for efficient I/O
+- All fields are little-endian (Spiralis requirement)
+- Checksum uses rotating XOR pattern to catch byte-swap and single-bit errors
+- Format version embedded in magic bytes for future compatibility
+
+---
+
+### Added — `include/Spiralis/containers/hash_map.hpp`
+
+#### New Methods
+- `save_to_binary(io)` — Serializes hash map to binary format with embedded header; writes [64-byte header][bucket array][states array]; requires trivially copyable Key and Value types
+- `load_from_binary(io)` — Static factory that loads hash map from binary file; returns `sp::pair<hash_map, load_result>`; O(1) lookup-ready immediately (no rehashing); validates header magic, checksum, hash function ID, and type sizes
+- `get_hash_id()` — Returns the `hash_id` for this map's hash functor at compile time
+
+#### Design Properties
+- Binary format enables O(1) model loading for ML inference (tensor name → offset lookup)
+- Bucket array and states array are written/read as raw memory (memcpy-equivalent)
+- Hash function mismatch is a hard error (lookups would fail silently otherwise)
+- Type size mismatch is a hard error (memory layout would be corrupted)
+- Threshold mismatch is a soft warning (map still functional, just different rehash behavior)
+
+---
+
+### Changed — `include/Spiralis/Spiralis.hpp`
+
+#### Added
+- `#include "io/binary_format.hpp"` — New binary format header included after math/hashes.hpp (required for template specializations)
+
+---
+
+## 2025-01-13
+
+### Added — `include/Spiralis/containers/kv_cache.hpp`
+
+New KV cache system for transformer inference with zero-fragmentation memory management.
+
+#### New Components
+- `page_pool_allocator<T, PoolCapacity>` — Wraps `page_allocator` (4KB aligned OS pages) with a fixed-size free stack for recycled pages; `allocate()` pulls from pool first, falls back to OS; `deallocate()` returns to pool instead of OS (zero heap fragmentation); `drain_pool()` releases all pooled memory back to OS
+- `kv_entry<K, V>` — Simple struct holding key, value, and sequence_id for ordering/eviction decisions
+- `kv_cache_page<K, V, EntriesPerPage>` — Individual cache page using `sp::fixed_queue` internally for rolling context window; zero allocations after construction; auto-evicts oldest entry when full (FIFO); O(1) insert, O(n) lookup within page
+- `kv_page_manager<K, V, EntriesPerPage, MaxPages, PoolCapacity>` — Manages collection of cache pages using `sp::hba` for O(log₆₄ N) page access with lazy erasure; automatic compression when utilization drops below threshold; page recycling through pool allocator; eviction strategies by index, sequence, or count
+
+#### Convenience Type Aliases
+- `token_kv_cache<V, ContextWindow>` — Default KV cache for token ID → embedding mappings
+- `attention_kv_cache<T, SeqLen, HeadDim>` — Paired K/V caches for attention layers
+
+#### Design Properties
+- Dynamic page allocation on demand via `sp::hba` + `page_pool_allocator`
+- Rolling context windows via `sp::fixed_queue` (circular buffer, zero allocation after init)
+- Memory recycling through pool (pages return to free stack instead of OS)
+- Zero heap fragmentation using `page_allocator` with OS pages (mmap/VirtualAlloc)
+- Lazy eviction via `sp::hba` hole tracking without data shifting
+- Periodic defragmentation via `compress()` when utilization falls below threshold
+
+---
+
+### Fixed — `include/Spiralis/core/allocators.hpp`
+
+#### Added
+- `can_avoid_construct_on_trivially_copyable_v` — Missing trait in `allocator_traits` that `fixed_queue` depends on; set to `is_zero_initialized_v` as optimization hint for skipping `construct()` on trivially copyable types
+
+---
+
+### Fixed — `include/Spiralis/containers/fixed_queue.hpp`
+
+#### Added
+- `value_type` type alias — Required by `fixed_queue_iterator`
+- `size_type` type alias — Required by `fixed_queue_iterator`  
+- `difference_type` type alias — Required by `fixed_queue_iterator`
+
+---
+
+### Changed — `include/Spiralis/Spiralis.hpp`
+
+#### Added
+- `#include "containers/kv_cache.hpp"` — New KV cache header included in main Spiralis header
+
+---
+
 ### Fixes — `include/Spiralis/core/iterator.hpp`
 
 #### Fixed

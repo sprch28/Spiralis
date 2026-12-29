@@ -14,6 +14,7 @@
 #include "../math/hashes.hpp" // the class with default hash function
 #include "../math/bit_manip.hpp" // includes useful functions such as wrappers for __builtin_ctzll (count trailing zeros on a long long)
 #include "../core/iterator.hpp"
+#include "../io/binary_format.hpp"
 
 #ifndef _SP_CHECK_SAFETY_
     #define _SP_CHECK_SAFETY_(level) SP_IF_CONSTEXPR(safety>=level)
@@ -82,6 +83,10 @@ struct Entry {
     _SP_GRANT_IO_ACCESS_
     SP_FORCEINLINE sp::pair<Entry*, size_type> __getSpiralBinary() const{ return {_buckets._data, _max_count*sizeof(Entry)}; }
     SP_FORCEINLINE const char* __getSpiralMessage() const;
+
+    // Binary format needs access to internals
+    template <typename M, typename I> friend class binary_map_writer;
+    template <typename M, typename I> friend class binary_map_reader;
 
     size_type _count = 0;     ///< Number of entries currently in the map.
     size_type _max_count = 0;  ///< Bucket count × threshold: max entries before rehash.
@@ -1499,8 +1504,118 @@ public:
             result.template push_back<0>(sp::pair<const Key*, const Value*>(std::addressof(e.first), std::addressof(e.second)));
         }
         return result;
-
     }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // Binary Serialization (O(1) load support)
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    /// Saves the hash map to a binary file with embedded header for O(1) reload.
+    /// The file contains: [64-byte header][bucket array][states array]
+    /// @tparam IO  I/O class with write(const void*, size_type) method.
+    /// @param io   Output stream to write to.
+    /// @return true on success.
+    template <typename IOType>
+    bool save_to_binary(IOType& io) const {
+        static_assert(key_trivially_copyable && value_trivially_copyable,
+            "save_to_binary requires trivially copyable Key and Value types");
+        
+        binary_map_header hdr{};
+        
+        // Fill header
+        hdr.hash_func_id  = static_cast<uint8_t>(detail::hash_to_id_v<Hash>);
+        hdr.key_size      = static_cast<uint8_t>(sizeof(Key));
+        hdr.value_size    = static_cast<uint8_t>(sizeof(Value));
+        hdr.threshold_pct = static_cast<uint8_t>(_threshold);
+        hdr.flags         = 0x03; // Both key and value are trivially copyable
+        hdr.entry_count   = _count;
+        hdr.capacity      = _buckets.size();
+        hdr.states_size   = _states.size();
+        hdr.buckets_offset = sizeof(binary_map_header);
+        hdr.states_offset  = hdr.buckets_offset + (hdr.capacity * sizeof(Entry));
+        hdr.finalize();
+        
+        // Write header (64 bytes)
+        io.write(&hdr, sizeof(hdr));
+        
+        // Write bucket array
+        io.write(_buckets.data(), _buckets.size() * sizeof(Entry));
+        
+        // Write states array
+        io.write(_states.data(), _states.size() * sizeof(ull));
+        
+        return true;
+    }
+
+    /// Loads a hash map from a binary file, restoring the precomputed hash table.
+    /// This is O(1) lookup-ready immediately after load (no rehashing needed).
+    /// @tparam IO  I/O class with read(void*, size_type) method returning bytes read.
+    /// @param io   Input stream to read from.
+    /// @return pair<hash_map, load_result> — the loaded map and status code.
+    template <typename IOType>
+    static sp::pair<hash_map, load_result> load_from_binary(IOType& io) {
+        static_assert(key_trivially_copyable && value_trivially_copyable,
+            "load_from_binary requires trivially copyable Key and Value types");
+        
+        hash_map result;
+        binary_map_header hdr{};
+        
+        // Read header
+        if (io.read(&hdr, sizeof(hdr)) != sizeof(hdr)) {
+            return {sp::move(result), load_result::read_error};
+        }
+        
+        // Validate header
+        if (!hdr.is_valid()) {
+            if (hdr.magic[0] != 'S' || hdr.magic[1] != 'P') {
+                return {sp::move(result), load_result::invalid_magic};
+            }
+            return {sp::move(result), load_result::checksum_mismatch};
+        }
+        
+        // Verify hash function matches
+        if (hdr.hash_func_id != static_cast<uint8_t>(detail::hash_to_id_v<Hash>)) {
+            return {sp::move(result), load_result::hash_mismatch};
+        }
+        
+        // Verify type sizes
+        if (hdr.key_size != sizeof(Key) || hdr.value_size != sizeof(Value)) {
+            return {sp::move(result), load_result::type_size_mismatch};
+        }
+        
+        // Verify threshold matches (or allow mismatch with warning)
+        if (hdr.threshold_pct != _threshold) {
+            // Threshold mismatch is a soft error — we can still load but warn
+            // For strict mode, uncomment:
+            // return {sp::move(result), load_result::threshold_mismatch};
+        }
+        
+        // Allocate arrays
+        result._buckets = sp::array<Entry, 0, Allocator>(static_cast<size_type>(hdr.capacity));
+        result._states  = sp::array<ull, 0, Allocator>(static_cast<size_type>(hdr.states_size));
+        result._count   = static_cast<size_type>(hdr.entry_count);
+        result._max_count = static_cast<size_type>(hdr.capacity * threshold);
+        
+        // Read bucket array directly into memory
+        size_type bucket_bytes = static_cast<size_type>(hdr.capacity) * sizeof(Entry);
+        if (io.read(result._buckets.data(), bucket_bytes) != bucket_bytes) {
+            return {sp::move(result), load_result::read_error};
+        }
+        
+        // Read states array directly into memory
+        size_type states_bytes = static_cast<size_type>(hdr.states_size) * sizeof(ull);
+        if (io.read(result._states.data(), states_bytes) != states_bytes) {
+            return {sp::move(result), load_result::read_error};
+        }
+        
+        return {sp::move(result), load_result::success};
+    }
+
+    /// Returns the hash_id for this map's hash functor.
+    static constexpr hash_id get_hash_id() noexcept {
+        return detail::hash_to_id_v<Hash>;
+    }
+
 }; /// class hash_map
 namespace maps{
     //-Hash map with safety level 2

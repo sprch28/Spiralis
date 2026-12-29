@@ -16,12 +16,15 @@
 #include "math/math.hpp"
 #include "math/random.hpp"
 
+#include "io/binary_format.hpp"
+
 #include "containers/array.hpp"
 #include "containers/bitset.hpp"
 #include "containers/hash_map.hpp"
 #include "containers/hba.hpp"
 #include "containers/pair.hpp"
 #include "containers/string.hpp"
+#include "containers/kv_cache.hpp"
 #if defined( __MACH__) && defined (__APPLE__) // mach timer only until compatibility is expanded
     #include "containers/timer.hpp"
 #endif
