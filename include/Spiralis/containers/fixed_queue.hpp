@@ -28,7 +28,11 @@ private:
     static constexpr bool _trivially_copyable = spt::is_trivially_copyable_v<T>;
     static constexpr bool _trivially_destructible = spt::is_trivially_destructible_v<T>;
     static constexpr bool _pow2_cap = (sp::popcount(capacity) == 1);
-    static constexpr bool _can_avoid_c = (sp::allocator_traits<Alloc<T>>::can_avoid_construct_on_trivially_copyable_v && _trivially_copyable);
+#if ___SP_CPP_VER___ >= 20
+    static constexpr bool _can_avoid_c = _trivially_copyable;
+#else
+    static constexpr bool _can_avoid_c = false;
+#endif
     using type_param = spt::conditional_t<_trivially_copyable && sizeof(T) <= 16, T, const T&>;
 
     // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -238,6 +242,8 @@ using const_reverse_iterator = std::reverse_iterator<const_iterator>;
     SP_FORCEINLINE constexpr bool is_empty() const { return size_ == 0; }
     SP_FORCEINLINE constexpr const T* data() const { return data_; }
     SP_FORCEINLINE constexpr T* data() { return data_; }
+    SP_FORCEINLINE constexpr const T* offset_data() const { return data_ + idx_; }
+    SP_FORCEINLINE constexpr T* offset_data() { return data_ + idx_; }
     SP_FORCEINLINE constexpr size_type idx() const { return idx_; }
     SP_FORCEINLINE constexpr Alloc<T>& alloc() { return alloc_; }
     SP_FORCEINLINE constexpr const Alloc<T>& alloc() const { return alloc_; }
