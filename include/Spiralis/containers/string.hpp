@@ -71,7 +71,7 @@ private:
         SP_NO_UNIQUE_ADDRESS Allocator<char> _alloc;
 
         constexpr __big_mode(){}
-        constexpr __big_mode(__big_mode&& other) : _data(other._data), _size(other._size), _capacity(other._capacity){
+        constexpr __big_mode(__big_mode&& other) noexcept : _data(other._data), _size(other._size), _capacity(other._capacity){
             other._data = nullptr;
             other._size = 0;
             other._capacity = 0;
@@ -184,14 +184,39 @@ private:
 
 SP_FORCEINLINE constexpr string_impl& __priv_assign(const char* other, size_type len){
     if(len <= 22){
-        if (is_big()) B().~__big_mode();
-        memcpy(S()._data, other, len);
+        if(is_big()){
+            B().~__big_mode();
+            S()._data[0] = '\0';
+            set_flag<true>();
+            set_small_length(0);
+        }
+        if(len > 0 && other != nullptr) memcpy(S()._data, other, len);
         S()._data[len] = '\0';
         set_flag<true>();
         set_small_length(len);
     }else{
-        if (is_small()) _inflate(len);
-        memcpy(B()._data, other, len);
+        const size_type needed = len + 1; // space for characters + '\0'
+        if(is_small()){
+            // Transition to big mode with enough capacity for len + 1
+            S()._data[0] = '\0';
+            set_flag<true>();
+            set_small_length(0);
+
+            const size_type cap = allocator_ext<Allocator<char>>::true_capacity(next_pow2(needed));
+            char* buf = sp::allocator_traits<Allocator<char>>::allocate(B()._alloc, cap);
+            B()._data = buf;
+            B()._capacity = cap;
+            set_flag<false>();
+        }else if(needed > B()._capacity){
+            // Reallocate big mode buffer to fit len + 1
+            const size_type cap = allocator_ext<Allocator<char>>::true_capacity(next_pow2(needed));
+            char* buf = sp::allocator_traits<Allocator<char>>::allocate(B()._alloc, cap);
+            sp::allocator_traits<Allocator<char>>::deallocate(B()._alloc, B()._data, B()._capacity);
+            B()._data = buf;
+            B()._capacity = cap;
+        }
+
+        if(other != nullptr) memcpy(B()._data, other, len);
         B()._size = len;
         B()._data[len] = '\0';
     }
@@ -297,6 +322,7 @@ SP_FORCEINLINE constexpr const_iterator end() const noexcept { return const_iter
 SP_FORCEINLINE constexpr const_iterator cend() const noexcept { return const_iterator(data()+size()); }
 
 SP_NODISCARD SP_FORCEINLINE constexpr bool is_empty() const{ return size() == 0;}
+SP_NODISCARD SP_FORCEINLINE constexpr bool empty() const { return size() == 0; }
 _SP_FUNC_NIP_ constexpr bool is_small() const{ return S()._flag & 0x80; }
 _SP_FUNC_NIP_ constexpr bool is_big() const{ return !is_small(); }
 constexpr size_type size() const{ return is_small() ? (S()._flag & 0x1F) : B()._size; }
@@ -335,18 +361,17 @@ SP_FLATTEN constexpr string_impl& operator=(const string_impl& other){
     return __priv_assign(other.data(), other.length());
 }
 
-constexpr string_impl& operator=(string_impl&& other) noexcept {
+constexpr string_impl& operator=(string_impl&& other) noexcept{
     SP_IF_NOT_EXPECT(this == &other) return *this;
     if(is_big()) B().~__big_mode();
-    if(other.is_small()) {
-        memcpy(S()._data, other.S()._data, 23);
-        S()._flag = other.S()._flag;
+    if(other.is_small()){
+        memcpy(&_str, &other._str, sizeof(_str));
+    }else{
+        new (&B()) __big_mode(sp::move(other.B()));
     }
-    else new(&B()) __big_mode(sp::move(other.B()));
 
     other.S()._data[0] = '\0';
     other.S()._flag = 0x80;
-    
     return *this;
 }
 
@@ -429,12 +454,25 @@ constexpr string_impl(T str) : string_impl() {
     }
 }
 
-SP_FORCEINLINE constexpr string_impl(const string_impl& other) : string_impl(){
-    __priv_assign(other.c_str(), other.length());
+SP_FORCEINLINE constexpr string_impl(const string_impl& other){
+    if(other.is_small()) memcpy(&_str, &other._str, sizeof(_str));
+    else{
+        const size_type len = other.B()._size;
+        const size_type cap = allocator_ext<Allocator<char>>::true_capacity(len + 1);
+        char* buf = sp::allocator_traits<Allocator<char>>::allocate(B()._alloc, cap);
+        memcpy(buf, other.B()._data, len + 1);
+
+        B()._data = buf;
+        B()._size = len;
+        B()._capacity = cap;
+        set_flag<false>();
+    }
 }
 
-SP_FORCEINLINE constexpr string_impl(string_impl&& other) : string_impl(){
-    *this = sp::move(other);
+SP_FORCEINLINE constexpr string_impl(string_impl&& other) noexcept {
+    memcpy(&_str, &other._str, sizeof(_str));
+    other.S()._data[0] = '\0';
+    other.S()._flag = 0x80;
 }
 
 
