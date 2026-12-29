@@ -441,12 +441,12 @@ template<typename From, typename To> struct is_convertible : bool_constant<__is_
 
 template<typename From, typename To>
 struct is_nothrow_convertible
-    : bool_constant<__is_nothrow_convertible(declval<From>(), declval<To>())> {};
+    : bool_constant<__is_nothrow_convertible(From, To)> {};
 
 template<typename T, typename U>
 struct is_layout_compatible
-    : bool_constant<__is_layout_compatible(declval<T>(), declval<U>())> {};
-
+    : bool_constant<__is_layout_compatible(T, U)> {};
+    
 #else // GCC (and compatible compilers)
 
 template<typename From, typename To>
