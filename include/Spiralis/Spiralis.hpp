@@ -16,6 +16,8 @@
 #include "math/math.hpp"
 #include "math/random.hpp"
 
+#include "io/binary_format.hpp"
+
 #include "containers/array.hpp"
 #include "containers/bitset.hpp"
 #include "containers/hash_map.hpp"

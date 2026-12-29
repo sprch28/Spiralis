@@ -4,6 +4,58 @@
 
 ---
 
+## 2025-01-14
+
+### Added — `include/Spiralis/io/binary_format.hpp`
+
+New binary serialization format for O(1) hash map loading with precomputed hash tables.
+
+#### New Components
+- `hash_id` enum — Identifies hash functor used to build serialized map (basic_hash, identity, fnv1a, murmur3, wyhash, custom)
+- `load_result` enum — Result codes for binary load operations (success, invalid_magic, checksum_mismatch, hash_mismatch, type_size_mismatch, read_error, allocation_failed, threshold_mismatch)
+- `load_result_to_string(load_result)` — Human-readable error messages
+- `binary_map_header` — 64-byte cache-line-aligned on-disk header containing:
+  - Magic bytes "SPMAP01\0" for format identification
+  - Hash function ID for loader validation
+  - Key/value sizes for type compatibility checks
+  - Load-factor threshold percentage
+  - Flags (trivially copyable indicators)
+  - Entry count, capacity, states array size
+  - Byte offsets to bucket and states arrays
+  - XOR checksum for corruption detection
+- `detail::hash_to_id<Hash>` — Compile-time mapping from hash functor type to hash_id
+
+#### Design Properties
+- Header is exactly 64 bytes (one cache line) for efficient I/O
+- All fields are little-endian (Spiralis requirement)
+- Checksum uses rotating XOR pattern to catch byte-swap and single-bit errors
+- Format version embedded in magic bytes for future compatibility
+
+---
+
+### Added — `include/Spiralis/containers/hash_map.hpp`
+
+#### New Methods
+- `save_to_binary(io)` — Serializes hash map to binary format with embedded header; writes [64-byte header][bucket array][states array]; requires trivially copyable Key and Value types
+- `load_from_binary(io)` — Static factory that loads hash map from binary file; returns `sp::pair<hash_map, load_result>`; O(1) lookup-ready immediately (no rehashing); validates header magic, checksum, hash function ID, and type sizes
+- `get_hash_id()` — Returns the `hash_id` for this map's hash functor at compile time
+
+#### Design Properties
+- Binary format enables O(1) model loading for ML inference (tensor name → offset lookup)
+- Bucket array and states array are written/read as raw memory (memcpy-equivalent)
+- Hash function mismatch is a hard error (lookups would fail silently otherwise)
+- Type size mismatch is a hard error (memory layout would be corrupted)
+- Threshold mismatch is a soft warning (map still functional, just different rehash behavior)
+
+---
+
+### Changed — `include/Spiralis/Spiralis.hpp`
+
+#### Added
+- `#include "io/binary_format.hpp"` — New binary format header included after math/hashes.hpp (required for template specializations)
+
+---
+
 ## 2025-01-13
 
 ### Added — `include/Spiralis/containers/kv_cache.hpp`
