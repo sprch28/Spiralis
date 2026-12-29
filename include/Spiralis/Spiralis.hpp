@@ -22,6 +22,7 @@
 #include "containers/hba.hpp"
 #include "containers/pair.hpp"
 #include "containers/string.hpp"
+#include "containers/kv_cache.hpp"
 #if defined( __MACH__) && defined (__APPLE__) // mach timer only until compatibility is expanded
     #include "containers/timer.hpp"
 #endif

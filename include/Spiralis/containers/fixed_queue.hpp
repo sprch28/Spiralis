@@ -82,6 +82,9 @@ private:
 // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 public:
+using value_type = T;
+using size_type = ::size_type;
+using difference_type = sp::ptrdiff_t;
 using iterator = fixed_queue_iterator<fixed_queue>;
 using const_iterator = fixed_queue_iterator<const fixed_queue>;
 using reverse_iterator = std::reverse_iterator<iterator>;

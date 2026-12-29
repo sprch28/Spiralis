@@ -124,6 +124,9 @@ struct allocator_traits{
     static constexpr bool deallocate_is_noop_v = deallocate_is_noop();
     static constexpr bool is_zero_initialized_v = is_zero_initialized();
     static constexpr bool supports_in_place_grow_v = supports_in_place_grow();
+    
+    // Optimization hint: can skip construct() for trivially copyable types
+    static constexpr bool can_avoid_construct_on_trivially_copyable_v = is_zero_initialized_v;
 
     // =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
     // CONTAINER PROPAGATION & EQUALITY TRAITS

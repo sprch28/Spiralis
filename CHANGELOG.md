@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+---
+
+## 2025-01-13
+
+### Added — `include/Spiralis/containers/kv_cache.hpp`
+
+New KV cache system for transformer inference with zero-fragmentation memory management.
+
+#### New Components
+- `page_pool_allocator<T, PoolCapacity>` — Wraps `page_allocator` (4KB aligned OS pages) with a fixed-size free stack for recycled pages; `allocate()` pulls from pool first, falls back to OS; `deallocate()` returns to pool instead of OS (zero heap fragmentation); `drain_pool()` releases all pooled memory back to OS
+- `kv_entry<K, V>` — Simple struct holding key, value, and sequence_id for ordering/eviction decisions
+- `kv_cache_page<K, V, EntriesPerPage>` — Individual cache page using `sp::fixed_queue` internally for rolling context window; zero allocations after construction; auto-evicts oldest entry when full (FIFO); O(1) insert, O(n) lookup within page
+- `kv_page_manager<K, V, EntriesPerPage, MaxPages, PoolCapacity>` — Manages collection of cache pages using `sp::hba` for O(log₆₄ N) page access with lazy erasure; automatic compression when utilization drops below threshold; page recycling through pool allocator; eviction strategies by index, sequence, or count
+
+#### Convenience Type Aliases
+- `token_kv_cache<V, ContextWindow>` — Default KV cache for token ID → embedding mappings
+- `attention_kv_cache<T, SeqLen, HeadDim>` — Paired K/V caches for attention layers
+
+#### Design Properties
+- Dynamic page allocation on demand via `sp::hba` + `page_pool_allocator`
+- Rolling context windows via `sp::fixed_queue` (circular buffer, zero allocation after init)
+- Memory recycling through pool (pages return to free stack instead of OS)
+- Zero heap fragmentation using `page_allocator` with OS pages (mmap/VirtualAlloc)
+- Lazy eviction via `sp::hba` hole tracking without data shifting
+- Periodic defragmentation via `compress()` when utilization falls below threshold
+
+---
+
+### Fixed — `include/Spiralis/core/allocators.hpp`
+
+#### Added
+- `can_avoid_construct_on_trivially_copyable_v` — Missing trait in `allocator_traits` that `fixed_queue` depends on; set to `is_zero_initialized_v` as optimization hint for skipping `construct()` on trivially copyable types
+
+---
+
+### Fixed — `include/Spiralis/containers/fixed_queue.hpp`
+
+#### Added
+- `value_type` type alias — Required by `fixed_queue_iterator`
+- `size_type` type alias — Required by `fixed_queue_iterator`  
+- `difference_type` type alias — Required by `fixed_queue_iterator`
+
+---
+
+### Changed — `include/Spiralis/Spiralis.hpp`
+
+#### Added
+- `#include "containers/kv_cache.hpp"` — New KV cache header included in main Spiralis header
+
+---
+
 ### Fixes — `include/Spiralis/core/iterator.hpp`
 
 #### Fixed
