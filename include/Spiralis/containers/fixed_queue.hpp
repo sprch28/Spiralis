@@ -10,12 +10,16 @@
 namespace sp{
 
 template <typename T, size_type capacity = 64, template <typename> class Alloc = sp::allocator>
-class fixed_queue{
+class alignas(spt::get_allocator_alignment<Alloc<T>>()
+? spt::get_allocator_alignment<Alloc<T>>()
+: sp::max(alignof(Alloc<T>),sp::max(alignof(T*),alignof(size_type)))) fixed_queue{
 private:
     // CLASS ATTRIBUTES
     template <typename, size_type, template <typename> class>
     friend class fixed_queue;
+    static constexpr bool _is_aligned = (spt::get_allocator_alignment<Alloc<T>>() ? 1 : 0);
 
+    alignas((_is_aligned) ? spt::get_allocator_alignment<Alloc<T>>() : sp::max(alignof(Alloc<T>),sp::max(alignof(T*),alignof(size_type))))
     T* data_;
     size_type size_;
     size_type idx_;

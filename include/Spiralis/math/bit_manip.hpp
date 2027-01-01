@@ -117,10 +117,10 @@ SP_FORCEINLINE constexpr T reverseBits(T n){
 }
 template <typename T>
 SP_NODISCARD SP_FORCEINLINE SP_PURE constexpr T next_pow2(T min) {
-    SP_IF_NOT_EXPECT(min <= 1) return 1;
+    SP_IF_NOT_EXPECT(min < 1) return 1;
     constexpr T max_pow2 = (T)1 << ((sizeof(T) * 8) - 1);
     SP_IF_NOT_EXPECT(min > max_pow2) return max_pow2;
-    T val = min - 1; // Correctly handle exact powers of 2
+    T val = min; // New change: always rounds up. If you want exact powers of two to remain same, call next_pow2(min-1)
 #if ___SP_USING_COMPILER_GCC___ || ___SP_USING_COMPILER_CLANG___ || ___SP_USING_COMPILER_MINGW___
     constexpr int total_bits = sizeof(T) * 8;
 

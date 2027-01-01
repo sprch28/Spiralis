@@ -42,22 +42,27 @@ namespace sp{
         /// @param bucket_size Unused; present for @c hash_with_cap compatibility.
         /// @return 64-bit hash.
         template <typename T>
-        SP_FORCEINLINE SP_PURE constexpr size_type operator()(T val, size_type bucket_size=0) const {
+        SP_FORCEINLINE SP_PURE constexpr spt::enable_if_t<
+            !(spt::is_same_v<T, double> || spt::is_same_v<T, float>) &&
+            !(spt::is_same_v<T, const char*> || spt::is_same_v<T, char*>) &&
+            !(SP_HAS_METHOD(T, c_str) && SP_HAS_METHOD(T, size)),
+            size_type>
+        operator()(T val, size_type bucket_size = 0) const{
             size_type value = 0;
             // --- integer types ---
-            SP_IF_CONSTEXPR((spt::is_same<T,bool>::value))
+            SP_IF_CONSTEXPR((spt::is_same<T, bool>::value))
                 value = static_cast<size_type>(val) * 2654435761ULL;
-            else SP_IF_CONSTEXPR((spt::is_same<T,char>::value || spt::is_same<T,unsigned char>::value || spt::is_same<T,signed char>::value))
+            else SP_IF_CONSTEXPR((spt::is_same<T, char>::value || spt::is_same<T, unsigned char>::value || spt::is_same<T, signed char>::value))
                 value = static_cast<size_type>(static_cast<unsigned char>(val)) * 2654435761ULL;
-            else SP_IF_CONSTEXPR((spt::is_same<T,short>::value || spt::is_same<T,unsigned short>::value))
+            else SP_IF_CONSTEXPR((spt::is_same<T, short>::value || spt::is_same<T, unsigned short>::value))
                 value = static_cast<size_type>(static_cast<unsigned short>(val)) * 2654435761ULL;
-            else SP_IF_CONSTEXPR((spt::is_same<T,int>::value || spt::is_same<T,unsigned int>::value))
+            else SP_IF_CONSTEXPR((spt::is_same<T, int>::value || spt::is_same<T, unsigned int>::value))
                 value = static_cast<size_type>(static_cast<unsigned int>(val) * 2654435769U);
-            else SP_IF_CONSTEXPR((spt::is_same<T,long>::value || spt::is_same<T,unsigned long>::value))
+            else SP_IF_CONSTEXPR((spt::is_same<T, long>::value || spt::is_same<T, unsigned long>::value))
                 value = static_cast<size_type>(static_cast<unsigned long>(val) * 11400714819323198485ULL);
-            else SP_IF_CONSTEXPR((spt::is_same<T,long long>::value || spt::is_same<T,ull>::value))
+            else SP_IF_CONSTEXPR((spt::is_same<T, long long>::value || spt::is_same<T, ull>::value))
                 value = static_cast<size_type>(static_cast<ull>(val) * 11400714819323198485ULL);
-            // --- pointer types: shift out alignment bits, then multiply ---
+            // --- non-string pointer types: shift out alignment bits, then multiply ---
             else SP_IF_CONSTEXPR(spt::is_pointer_v<T>){
                 ull addr = reinterpret_cast<ull>(val);
                 addr >>= 3; // strip likely-zero low bits
@@ -66,30 +71,30 @@ namespace sp{
             return value;
         }
 
-        SP_FORCEINLINE SP_PURE constexpr size_type operator()(double val, size_type bucket_size=0) const {
-            size_type value = 0;
+        SP_FORCEINLINE SP_PURE constexpr size_type operator()(double val, size_type bucket_size = 0) const{
             ull bits = detail::bit_cast_hash<ull>(val);
-            if(bits == 0x8000000000000000ULL) bits = 0;
-            value = static_cast<size_type>(bits * 11400714819323198485ULL);
-            return value;
+            if (bits == 0x8000000000000000ULL) bits = 0;
+            return static_cast<size_type>(bits * 11400714819323198485ULL);
         }
 
-        SP_FORCEINLINE SP_PURE constexpr size_type operator()(float val, size_type bucket_size=0) const {
-            size_type value = 0;
+        SP_FORCEINLINE SP_PURE constexpr size_type operator()(float val, size_type bucket_size = 0) const{
             unsigned int bits = detail::bit_cast_hash<unsigned int>(val);
-            // Canonicalise -0.0 → 0
-            if(bits == 0x80000000U) bits = 0;
-            value = static_cast<size_type>(bits * 2654435769U);
-            return value;
+            // Canonicalise -0.0 -> 0
+            if (bits == 0x80000000U) bits = 0;
+            return static_cast<size_type>(bits * 2654435769U);
         }
 
         template <typename T>
-        spt::enable_if_t<SP_HAS_METHOD(T, c_str) && SP_HAS_METHOD(T, size), size_type> operator()(T val, size_type bucket_size=0) const{
+        SP_FORCEINLINE SP_PURE constexpr spt::enable_if_t<
+            !(spt::is_same_v<T, double> || spt::is_same_v<T, float>) &&
+            !(spt::is_same_v<T, const char*> || spt::is_same_v<T, char*>) &&
+            SP_HAS_METHOD(T, c_str) && SP_HAS_METHOD(T, size),
+            size_type>
+        operator()(const T& val, size_type bucket_size = 0) const{
             return ____private_string_hash(val.c_str(), val.size());
         }
 
-        template <typename T>
-        spt::enable_if_t<(spt::is_same<T,const char*>::value || spt::is_same<T,char*>::value), size_type> operator()(T val, size_type bucket_size=0) const{
+        SP_FORCEINLINE SP_PURE size_type operator()(const char* val, size_type bucket_size = 0) const{
             return ____private_string_hash(val, sp::strlen(val));
         }
 

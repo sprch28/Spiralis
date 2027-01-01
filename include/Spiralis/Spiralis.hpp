@@ -1,6 +1,7 @@
 #include "setup/init.hpp"
 
 #include "core/allocators.hpp"
+#include "core/atomics.hpp"
 #include "core/exceptions.hpp"
 #include "core/iterator.hpp"
 #include "core/pointer.hpp"
@@ -20,9 +21,12 @@
 
 #include "containers/array.hpp"
 #include "containers/bitset.hpp"
+#include "containers/fixed_queue.hpp"
 #include "containers/hash_map.hpp"
 #include "containers/hba.hpp"
 #include "containers/pair.hpp"
+#include "containers/queue.hpp"
+#include "containers/stack.hpp"
 #include "containers/string.hpp"
 #include "containers/kv_cache.hpp"
 #if defined( __MACH__) && defined (__APPLE__) // mach timer only until compatibility is expanded

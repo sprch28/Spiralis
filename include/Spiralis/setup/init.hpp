@@ -253,6 +253,12 @@
 // ===========================// ===========================// ===========================// ===========================
 // NO UNDERSCORES: COMPILER ATTRIBUTES & UTILITIES
 // ---------------------------------------------------------------------------------------------------------------------
+#define SP_MO_RELAXED __ATOMIC_RELAXED
+#define SP_MO_ACQUIRE __ATOMIC_ACQUIRE
+#define SP_MO_RELEASE __ATOMIC_RELEASE
+#define SP_MO_ACQUIRE_RELEASE __ATOMIC_ACQ_REL
+#define SP_MO_SEQUENTIALLY_CONSISTENT __ATOMIC_SEQ_CST
+
 #if ___SP_USING_COMPILER_CLANG___
     #define SP_OPTIMIZE_LOOP _Pragma("clang loop vectorize(enable) interleave(enable)")
     #define SP_UNROLL        _Pragma("clang loop unroll(enable)")

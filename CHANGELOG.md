@@ -4,6 +4,89 @@
 
 ---
 
+## Next commit:
+* `include/Spiralis/containers/deque`, `include/Spiralis/containers/priority_queue`
+* `include/Spiralis/io/io_files/io_text`
+
+## 2026-12-31: First of three planned commits
+
+### New additions - `include/Spiralis/setup/init.hpp`
+Now includes by default:
+* `core/atomics.hpp`
+* `containers/fixed_queue.hpp`
+* `containers/queue.hpp`
+* `containers/stack.hpp`
+
+### Added - `include/Spiralis/core/atomics.hpp`
+Atomic class in the new file:
+* Atomic loads and stores using compiler intrinsics
+* Atomic compare and swap (CAS) for lock-free data structures
+
+### Added - `include/Spiralis/containers/stack.hpp`
+Stack class (FILO) with a data pointer, size count, and capacity count. O(1) access anywhere.
+### Class Methods
+* Constructors:
+  * `stack()`
+  * `stack(const stack&)`
+  * `stack(stack&&)`
+  * `stack(size_type init_cap)`
+  * `stack(std::initializer_list<T>)`
+* `push`, `pop`, `emplace` identical to the STL
+* `pop_out`: returns popped element
+* Access methods:
+  * `size()`, `capacity()`, `is_empty()`, `empty()` (*alias for is_empty*)
+  * `top()`, `bottom()`, `data()`
+* Operator overloads:
+  * `operator=(const stack&)`, `operator=(stack&&)`
+  * `operator==(const stack&)`, `operator!=(const stack&)`
+* Additional Methods:
+  `swap(stack&)`
+  `clear()`
+
+### Added - `include/Spiralis/containers/queue.hpp`
+Queue class (FIFO) backed by a circular buffer instead of a deque; internal benchmarks yield over 3x performance compared to std::queue in all areas, with copy construction having a massive 20x performance (idk how but I won't complain)
+### Class Methods
+* Constructors:
+  * `queue()`
+  * `queue(const queue&)`
+  * `queue(queue&&)`
+  * `queue(size_type init_cap)`
+  * `queue(std::initializer_list<T>)`
+
+* `push`, `pop`, and `emplace` that behave identical to the STL
+* `pop_out` that returns the popped element
+* Access methods:
+  * `size()`, `capacity()`, `is_empty()`, `empty()` (*alias for is_empty*)
+  * `front()`, `back()`, `operator[]`, `data()`, `offset_data()`
+* Operator Overloads:
+  * `operator=(const queue&)`, `operator=(queue&&)`
+  * `operator==(const queue&)`, `operator!=(const queue&)`
+* Additional Methods:
+  * `swap(queue&)`
+  * `clear()`
+
+### Fixed & Added - `include/Spiralis/containers/fixed_queue.hpp`
+* Added: `offset_data()` and its const version: Gives the data pointer starting at `idx_`
+* Fixed: removed dependency on `can_avoid_construct_on_trivially_copyable`: Allocators aren't permitted a contract that bypasses construction based on trivial copyability
+
+### Fixed - `include/Spiralis/core/allocators.hpp`
+* Removed `can_avoid_construct_on_trivially_copyable`: Unnecesary contract that will likely cause UB below C++20
+
+### Fixed - `include/Spiralis/math/hashes.hpp`
+* Fixed `basic_hash` to remove ambiguity via correct `enable_if_t` function headers
+* Added `template` keyword to a hash not working properly (tbh I forgot which one but it was stopping compilation)
+
+### <span style="color: red;">IMPORTANT:</span> Changed - `include/Spiralis/math/bit_manip.hpp`
+* Changed `next_pow2` to **always** round up a power of two, even if it's already at one. For keeping current pow2, just call `next_pow2(n-1)`.
+  * Many files rely on this function, so this change should be taken into consideration if other files suddenly start producing subtle errors (notably on allocations)
+
+
+
+---
+
+
+
+
 ## 2025-01-14
 
 ### Added — `include/Spiralis/io/binary_format.hpp`
